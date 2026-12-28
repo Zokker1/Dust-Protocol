@@ -1,232 +1,112 @@
-// Map "de_dustette" — a Dust2-flavored deathmatch arena built from AABBs.
-// World units are Source units: player 72u tall, map ~3200x2400u.
-// North = -Z. Layout: T plaza (north) / CT plaza (south), connected by:
-//   - B tunnels (west block, roofed corridor) + side passage into mid
-//   - Mid (double doors wall with central gap, low wall cover)
-//   - A courtyard (east, walled yard with platform + steps)
-//   - Two outer alleys along the west/east perimeter.
+// Builds the maps (see maps/) into the scene: meshes, collision boxes, the bots' waypoint graph,
+// sky and light. One map is there at a time; each is built the first time it is needed.
 import * as THREE from 'three';
 import { rayAABB } from './utils.js';
-import { merge, projectUVs } from './geo.js';
+import { merge, paint, projectUVs } from './geo.js';
 import { makeTextures, makeSky } from './textures.js';
-import { makeWorldMaterials, bakeGroundShade, setLampPower } from './surfaces.js';
+import { makeWorldMaterials, bakeGroundShade, setLampPower, setRoofs } from './surfaces.js';
 import { TILES, barrelGeometry, buildDecor, containerGeometry, crateGeometry } from './decor.js';
+import { buildFunfair, funfairMaterials, funfairProp } from './funfair-decor.js';
+import { MAPS, MAP_IDS } from './maps/index.js';
+import { BOUNDS } from './maps/builder.js';
 
-const T = 32;          // wall thickness
-const WALL_H = 256;
-const PERIM_H = 320;
+// What only one map has. build(kit) adds the scenery and may return a function to run every frame;
+// materials(mats) adds surfaces of its own, and prop(solid) makes its own kinds of solids.
+const LOOKS = {
+  dustette: { build: buildDecor },
+  funfair: { build: buildFunfair, materials: funfairMaterials, prop: funfairProp },
+};
+const BEACONS = 8;
 
 export function buildWorld(scene) {
   const tex = makeTextures();
   const mats = makeWorldMaterials(tex);
+  const world = { textures: tex, materials: mats, bounds: BOUNDS, map: null, variant: false };
+  let colliders = [], wp = [];
 
-  const colliders = [];
-  const shootables = [];
-  const radarRects = [];
-  const walls = [], crates = []; // for the decorations
-  const group = new THREE.Group();
-  scene.add(group);
-
-  function addSolid(geo, mat, x1, z1, x2, z2, y0, y1) {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set((x1 + x2) / 2, (y0 + y1) / 2, (z1 + z2) / 2);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    m.userData.static = true;
-    group.add(m);
-    shootables.push(m);
-    colliders.push({ minX: x1, minY: y0, minZ: z1, maxX: x2, maxY: y1, maxZ: z2 });
-    if (y0 < 70 && y1 > 40) radarRects.push({ x1, z1, x2, z2 });
-    return m;
-  }
-  function addBox(matName, x1, z1, x2, z2, y0, y1) {
-    const cx = (x1 + x2) / 2, cy = (y0 + y1) / 2, cz = (z1 + z2) / 2;
-    // Textures follow world coordinates, so they run on seamlessly from box to box.
-    const geo = projectUVs(new THREE.BoxGeometry(x2 - x1, y1 - y0, z2 - z1).translate(cx, cy, cz), TILES[matName] ?? 256).translate(-cx, -cy, -cz);
-    if (matName === 'plaster' && y0 === 0) walls.push({ x1, z1, x2, z2, h: y1 });
-    return addSolid(geo, mats[matName], x1, z1, x2, z2, y0, y1);
-  }
-  const wall = (x1, z1, x2, z2, h = WALL_H, mat = 'plaster') => addBox(mat, x1, z1, x2, z2, 0, h);
-  const crate = (x, z, s = 56, y = 0) => {
-    crates.push({ x, y, z, s });
-    return addSolid(crateGeometry(s), mats.wood, x - s / 2, z - s / 2, x + s / 2, z + s / 2, y, y + s);
-  };
-
-  // ---- floor ----
-  addBox('sand', -1632, -1232, 1632, 1232, -32, 0);
-
-  // ---- perimeter ----
-  wall(-1632, -1232, 1632, -1200, PERIM_H); // N
-  wall(-1632, 1200, 1632, 1232, PERIM_H);   // S
-  wall(-1632, -1232, -1600, 1232, PERIM_H); // W
-  wall(1600, -1232, 1632, 1232, PERIM_H);   // E
-
-  // ---- west block: B tunnels ----
-  wall(-1400, -650, -1050, 650);                       // W1 (west of tunnel)
-  wall(-800, -650, -450, 220);                         // W2a (east of tunnel, north of passage)
-  wall(-800, 340, -450, 650);                          // W2b (south of passage)
-  addBox('stone', -1080, -650, -770, 650, 128, 176); // tunnel roof
-  addBox('stone', -800, 220, -450, 340, 128, 176);   // passage roof (tunnel -> mid)
-  crate(-980, 100);
-
-  // ---- east block: A courtyard ----
-  wall(450, -650, 700, -618);   // N wall, west of gate
-  wall(900, -650, 1400, -618);  // N wall, east of gate
-  wall(450, 618, 900, 650);     // S wall, west of gate
-  wall(1100, 618, 1400, 650);   // S wall, east of gate
-  wall(450, -650, 482, -80);    // W wall, north of door
-  wall(450, 80, 482, 650);      // W wall, south of door
-  wall(1368, -650, 1400, 650);  // E wall
-  // gate lintels
-  addBox('stone', 700, -650, 900, -618, 160, WALL_H);
-  addBox('stone', 900, 618, 1100, 650, 160, WALL_H);
-  addBox('stone', 450, -80, 482, 80, 160, WALL_H);
-  // platform + steps (site A heaven)
-  addBox('stone', 1100, -180, 1368, 180, 0, 64);
-  addBox('stone', 1068, -100, 1100, 100, 0, 48);
-  addBox('stone', 1036, -100, 1068, 100, 0, 32);
-  addBox('stone', 1004, -100, 1036, 100, 0, 16);
-  crate(600, -400); crate(584, -416, 56, 56);
-  crate(1250, 430, 72);
-
-  // ---- mid ----
-  wall(-450, -16, -90, 16);  // mid doors wall, west segment
-  wall(90, -16, 450, 16);    // east segment
-  addBox('stone', -90, -16, 90, 16, 160, WALL_H); // door lintel
-  addBox('stone', -220, -348, 220, -316, 0, 48);  // low cover wall
-  crate(380, -560);
-
-  // ---- plazas ----
-  crate(-1000, -900); crate(-1016, -884, 56, 56);
-  crate(-300, -1050, 80); crate(300, -850);
-  crate(1000, -950); crate(984, -966, 56, 56);
-  crate(-1000, 900); crate(-984, 884, 56, 56);
-  crate(-300, 850);
-  crate(1000, 950); crate(1016, 934, 56, 56);
-
-  // ---- barrels ----
-  for (const [bx, bz, color] of [[380, -460, 0x3a9be0], [-380, 540, 0xf2603c], [700, -80, 0x62bb4c]]) {
-    addSolid(barrelGeometry(22, 48, color), mats.painted, bx - 22, bz - 22, bx + 22, bz + 22, 0, 48);
-  }
-
-  // ===== Expansion: two-storey "outpost" in the south plaza =====
-  // Ground floor = two rooms joined by a doorway; an open staircase in the SE
-  // corner climbs to an upper floor (walkable slab) with a balcony parapet and a
-  // small upper room. Heights are tuned so the player's 18u step-climb walks the
-  // stairs and stands on the slab; the server mirrors the walls/floors so zombies
-  // can navigate and climb too.
-  {
-    const BX1 = -360, BX2 = 360, BZ1 = 600, BZ2 = 1060;
-    const WT = 24, GW = 184, UP = 200;        // wall thickness, slab underside, walk height
-    const slab0 = GW, slab1 = UP;             // 16u slab
-    const PT = 20, PTOP = UP + 46;            // parapet thickness / top
-
-    // ---- ground perimeter (up to the slab) — a wide doorway on every side ----
-    addBox('plaster', BX1, BZ1, -130, BZ1 + WT, 0, GW);  // N wall, left of entrance
-    addBox('plaster', 130, BZ1, BX2, BZ1 + WT, 0, GW);   // N wall, right of entrance
-    addBox('plaster', BX1, BZ2 - WT, -130, BZ2, 0, GW);  // S wall, left of back door
-    addBox('plaster', 130, BZ2 - WT, BX2, BZ2, 0, GW);   // S wall, right of back door
-    addBox('plaster', BX1, BZ1, BX1 + WT, 720, 0, GW);   // W wall, north of side door
-    addBox('plaster', BX1, 960, BX1 + WT, BZ2, 0, GW);   // W wall, south of side door
-    addBox('plaster', BX2 - WT, BZ1, BX2, 700, 0, GW);   // E wall, north of side door
-    addBox('plaster', BX2 - WT, 840, BX2, BZ2, 0, GW);   // E wall, south of side door
-    addBox('plaster', BX1, 818, -110, 842, 0, GW);       // interior divider, west of door
-    // (east of the door is left open — that's where the staircase reaches the slab)
-
-    // ---- upper floor slab (open stair well in the SE corner) ----
-    addBox('stone', BX1, BZ1, BX2, 845, slab0, slab1);   // north half (full width)
-    addBox('stone', BX1, 845, 140, BZ2, slab0, slab1);   // south-west half
-
-    // ---- staircase: climbs from the south (low) up to the north (slab) ----
-    const STEPS = 12, sx1 = 160, sx2 = 320, zBot = 1034, run = 192, rise = UP / STEPS;
-    for (let k = 0; k < STEPS; k++) {
-      const zf = zBot - k * (run / STEPS);
-      addBox('stone', sx1, zf - run / STEPS, sx2, zf, 0, (k + 1) * rise);
+  function meshFor(s, look) {
+    const cx = (s.x1 + s.x2) / 2, cy = (s.y0 + s.y1) / 2, cz = (s.z1 + s.z2) / 2;
+    const w = s.x2 - s.x1, h = s.y1 - s.y0, d = s.z2 - s.z1;
+    let geo, mat, more;
+    if (s.shape === 'crate') [geo, mat] = [crateGeometry(w), mats.wood];
+    else if (s.shape === 'barrel') [geo, mat] = [barrelGeometry(w / 2, h, s.color), mats.painted];
+    else if (s.shape === 'container') [geo, mat] = [containerGeometry(w, h, d, s.color), mats.painted];
+    else if (s.shape === 'prop') { const p = look.prop(s, w, h, d); [geo, mat, more] = [p.geo, mats[p.mat], p.more]; }
+    else { // Textures follow world coordinates, so they run on seamlessly from box to box.
+      geo = projectUVs(new THREE.BoxGeometry(w, h, d).translate(cx, cy, cz), TILES[s.mat] ?? 256).translate(-cx, -cy, -cz);
+      mat = mats[s.mat];
+      if (mat.vertexColors) paint(geo, s.color ?? 0xffffff);
     }
-
-    // ---- balcony parapet around the slab edge, with firing gaps ----
-    addBox('plaster', BX1, BZ1, -150, BZ1 + PT, UP, PTOP);   // N, gap -90..90
-    addBox('plaster', -90, BZ1, 90, BZ1 + PT, UP, PTOP);
-    addBox('plaster', 150, BZ1, BX2, BZ1 + PT, UP, PTOP);
-    addBox('plaster', BX1, BZ2 - PT, -150, BZ2, UP, PTOP);   // S, gap -90..90
-    addBox('plaster', -90, BZ2 - PT, 90, BZ2, UP, PTOP);
-    addBox('plaster', 150, BZ2 - PT, BX2, BZ2, UP, PTOP);
-    addBox('plaster', BX1, BZ1, BX1 + PT, 760, UP, PTOP);    // W, gap 760..900
-    addBox('plaster', BX1, 900, BX1 + PT, BZ2, UP, PTOP);
-    addBox('plaster', BX2 - PT, BZ1, BX2, 690, UP, PTOP);    // E, gap 690..760, open over stair well
-    addBox('plaster', BX2 - PT, 760, BX2, 845, UP, PTOP);
-
-    // ---- small upper room in the NW corner (doorway on its south side) ----
-    const rX1 = BX1 + PT, rX2 = -70, rZ1 = BZ1 + PT, rZ2 = 812, rTop = UP + 168;
-    addBox('plaster', rX1, rZ1, rX2, rZ1 + WT, UP, rTop);    // room N
-    addBox('plaster', rX1, rZ1, rX1 + WT, rZ2, UP, rTop);    // room W
-    addBox('plaster', rX2 - WT, rZ1, rX2, rZ2, UP, rTop);    // room E
-    addBox('plaster', rX1, rZ2 - WT, -230, rZ2, UP, rTop);   // room S, west of door
-    addBox('plaster', -170, rZ2 - WT, rX2, rZ2, UP, rTop);   // room S, east of door
-
-    // ---- cover crates ----
-    crate(250, 690, 56);           // north ground room
-    crate(120, 700, 48, UP);       // on the balcony
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(cx, cy, cz);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.userData.static = true;
+    if (more) mesh.add(Object.assign(new THREE.Mesh(more.geo, mats[more.mat]), { castShadow: true, receiveShadow: true })); // a second surface on the same thing
+    return mesh;
   }
 
-  // ===== Second layout: a shipping-container maze, toggled by the server per match =====
-  // Built into its own hidden group; its colliders/shootables only join the live arrays
-  // when the variant is switched on, so the default map A is untouched when it's off.
-  const variantColliders = [];
-  const variantShootables = [];
-  const variantGroup = new THREE.Group();
-  group.add(variantGroup);
-  variantGroup.visible = false;
-  // Container cluster in the open plazas / mid (mirrors server.mjs VARIANT_BLOCKERS).
-  const CONTAINERS = [
-    [380, -1030, 520, -770], [-520, -830, -380, -570],
-    [620, -460, 900, -340], [-900, -360, -620, -240],
-    [130, 290, 410, 410], [-410, 240, -130, 360],
-  ];
-  const CONTAINER_H = 112, PAINTS = [0xf25240, 0x2d9fd6, 0x5fbf4c, 0xffb330, 0xe85f9a, 0x4a7fe0];
-  CONTAINERS.forEach(([x1, z1, x2, z2], i) => {
-    const m = new THREE.Mesh(containerGeometry(x2 - x1, CONTAINER_H, z2 - z1, PAINTS[i]), mats.painted);
-    m.position.set((x1 + x2) / 2, CONTAINER_H / 2, (z1 + z2) / 2);
-    m.castShadow = m.receiveShadow = true;
-    m.userData.static = true;
-    variantGroup.add(m);
-    variantShootables.push(m);
-    variantColliders.push({ minX: x1, minY: 0, minZ: z1, maxX: x2, maxY: CONTAINER_H, maxZ: z2 });
-  });
-  const variantRadarRects = CONTAINERS.map(([x1, z1, x2, z2]) => ({ x1, z1, x2, z2 }));
-  let variantOn = false;
-  let onLayoutChange = null; // set by the HUD so the radar follows the layout
-  function setMapVariant(on) {
-    on = !!on;
-    if (on === variantOn) return;
-    variantOn = on;
-    variantGroup.visible = on;
-    if (on) {
-      for (const c of variantColliders) colliders.push(c);
-      for (const s of variantShootables) shootables.push(s);
-      for (const r of variantRadarRects) radarRects.push(r);
-    } else {
-      for (const c of variantColliders) { const i = colliders.indexOf(c); if (i >= 0) colliders.splice(i, 1); }
-      for (const s of variantShootables) { const i = shootables.indexOf(s); if (i >= 0) shootables.splice(i, 1); }
-      for (const r of variantRadarRects) { const i = radarRects.indexOf(r); if (i >= 0) radarRects.splice(i, 1); }
+  // One layer of solids: its meshes, collision boxes and what the radar shows of it.
+  function buildLayer(solids, look, group) {
+    const layer = { group, colliders: [], shootables: [], radarRects: [] };
+    for (const s of solids) {
+      const mesh = meshFor(s, look);
+      group.add(mesh);
+      layer.shootables.push(mesh);
+      layer.colliders.push({ minX: s.x1, minY: s.y0, minZ: s.z1, maxX: s.x2, maxY: s.y1, maxZ: s.z2 });
+      if (s.y0 < 70 && s.y1 > 40) layer.radarRects.push({ x1: s.x1, z1: s.z1, x2: s.x2, z2: s.z2 });
     }
+    return layer;
+  }
+
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0x4a1510 });
+  function buildMap(def) {
+    const look = LOOKS[def.id], group = new THREE.Group();
+    look.materials?.(mats);
+    const b = { def, group, base: buildLayer(def.solids, look, group), extra: buildLayer(def.extras, look, new THREE.Group()) };
+    group.add(b.extra.group);
+    group.add(new THREE.Mesh(merge(def.beacons.map(([x, y, z, nx, nz]) => new THREE.SphereGeometry(5, 14, 8).translate(x + nx * 4, y, z + nz * 4))), beaconMat));
+    const ground = def.solids.filter(s => s.shape === 'box' && s.y0 === 0 && s.mat === 'plaster').map(({ x1, z1, x2, z2, y1 }) => ({ x1, z1, x2, z2, h: y1 }));
+    const crates = def.solids.filter(s => s.shape === 'crate').map(s => ({ x: (s.x1 + s.x2) / 2, y: s.y0, z: (s.z1 + s.z2) / 2, s: s.x2 - s.x1 }));
+    b.animate = look.build({ group, mats, walls: ground, crates, def }) ?? null;
+    b.sky = { day: makeSky(def.sky.day), night: makeSky(def.sky.night) };
+    b.spawns = def.spawns.map(([x, y, z]) => new THREE.Vector3(x, y + 1, z));
+    b.waypoints = def.waypoints.map(p => ({ pos: new THREE.Vector3(...p), edges: [] }));
+    group.visible = false;
+    scene.add(group);
+    return b;
+  }
+
+  const built = new Map();
+  let active = null;
+  function setMap(id, variant = false) {
+    const def = MAPS[id] ?? MAPS[MAP_IDS[0]];
+    variant = !!variant && def.extras.length > 0;
+    if (active?.def === def && world.variant === variant) return;
+    if (!built.has(def.id)) built.set(def.id, buildMap(def));
+    if (active) active.group.visible = false;
+    active = built.get(def.id);
+    active.group.visible = true;
+    active.extra.group.visible = variant;
+    const both = (key) => (variant ? active.base[key].concat(active.extra[key]) : active.base[key].slice());
+    colliders = both('colliders');
+    wp = active.waypoints;
+    Object.assign(world, { map: def, variant, colliders, shootables: both('shootables'), radarRects: both('radarRects'), spawns: active.spawns, waypoints: wp });
     linkWaypoints();
     bakeGroundShade(colliders);
-    onLayoutChange?.();
+    setRoofs(def);
+    fxLights.forEach((f, i) => {
+      const at = def.beacons[i];
+      f.on = !!at;
+      if (at) f.light.position.set(at[0] + at[3] * 14, at[1] - 4, at[2] + at[4] * 14);
+    });
+    setMood(mood);
+    world.onMapChange?.(); // the game's own things that belong to a map: radar, buy stations...
   }
 
   // ---- sky, sun, moon, lights, fog (daylight + zombie moods) ----
   const sunDir = new THREE.Vector3(1700, 1950, 1050);
   const moonDir = new THREE.Vector3(-2600, 1500, -4200);
-  const dayTex = makeSky({
-    bands: ['#1f86d6', '#3aa5e6', '#63c3ee', '#9adcf0'], horizon: '#fdeec6', ground: '#e8bd82',
-    cloud: ['#fffaf0', '#c3cdec', '#ffffff'], hills: ['#d8b3c4', '#e0a98f', '#d9955f'],
-  });
-  const nightTex = makeSky({ // dusk, not black
-    bands: ['#1b1b4b', '#2f2a6b', '#573a86', '#8f4f8f'], horizon: '#e08a7c', ground: '#4a3a5c', stars: 420, seed: 5,
-    cloud: ['#7d62a8', '#40336f', '#b984b4'], hills: ['#6a4687', '#4d3673', '#37295c'],
-  });
-  const skyMat = new THREE.MeshBasicMaterial({ map: dayTex, side: THREE.BackSide, fog: false });
+  const skyMat = new THREE.MeshBasicMaterial({ map: tex.noise, side: THREE.BackSide, fog: false });
   const sky = new THREE.Mesh(new THREE.SphereGeometry(14000, 48, 32), skyMat);
   scene.add(sky);
 
@@ -279,21 +159,12 @@ export function buildWorld(scene) {
   scene.fog = new THREE.Fog(0xd8cba6, 3200, 13000);
 
   // Red emergency lights on the walls — off by day, flickering only in zombie mood.
-  const fxLights = [];
-  const beaconMat = new THREE.MeshBasicMaterial({ color: 0x4a1510 });
-  const beacons = [];
-  for (const [x, y, z, nx, nz] of [ // position, and the way the wall faces
-    [1368, 196, -120, -1, 0], [-1600, 196, -300, 1, 0], [450, 196, 60, -1, 0], [-1250, 196, 650, 0, 1],
-    [1000, 196, -650, 0, -1], [0, 204, 1030, 0, 0], [-336, 150, 690, 1, 0], [336, 150, 900, -1, 0],
-  ]) {
-    beacons.push(new THREE.SphereGeometry(5, 14, 8).translate(x + nx * 4, y, z + nz * 4));
-    const pl = new THREE.PointLight(0xff2a14, 0, 1300, 1.7);
-    pl.position.set(x + nx * 14, y - 4, z + nz * 14);
-    pl.visible = false;
-    scene.add(pl);
-    fxLights.push({ light: pl, base: 2200 + Math.random() * 900, phase: Math.random() * 6.28, speed: 2.2 + Math.random() * 1.6 });
-  }
-  group.add(new THREE.Mesh(merge(beacons), beaconMat));
+  const fxLights = Array.from({ length: BEACONS }, () => {
+    const light = new THREE.PointLight(0xff2a14, 0, 1300, 1.7);
+    light.visible = false;
+    scene.add(light);
+    return { light, base: 2200 + Math.random() * 900, phase: Math.random() * 6.28, speed: 2.2 + Math.random() * 1.6, on: false };
+  });
 
   const MOODS = {
     day: { // warm sun, cool violet shadows
@@ -310,8 +181,8 @@ export function buildWorld(scene) {
   let mood = 'day';
   let moodT = 0;
   function setMood(m) {
-    const c = MOODS[m] || MOODS.day;
     mood = MOODS[m] ? m : 'day';
+    const c = { ...MOODS[mood], ...active.def.mood?.[mood] };
     hemi.color.setHex(c.hemiSky);
     hemi.groundColor.setHex(c.hemiGround);
     hemi.intensity = c.hemiInt;
@@ -322,54 +193,23 @@ export function buildWorld(scene) {
     scene.fog.near = c.near;
     scene.fog.far = c.far;
     setLampPower(c.lamps);
-    skyMat.map = mood === 'zombie' ? nightTex : dayTex;
+    skyMat.map = mood === 'zombie' ? active.sky.night : active.sky.day;
     skyMat.needsUpdate = true;
     sun.visible = mood !== 'zombie';
     moon.visible = mood === 'zombie';
     for (const f of fxLights) { f.light.visible = mood === 'zombie'; if (mood !== 'zombie') f.light.intensity = 0; }
     beaconMat.color.setHex(mood === 'zombie' ? 0xff4a30 : 0x4a1510);
   }
-  function updateMood(dt) {
+  function update(dt) {
+    active.animate?.(dt);
     if (mood !== 'zombie') return;
     moodT += dt;
     for (const f of fxLights) {
+      if (!f.on) { f.light.intensity = 0; continue; }
       const flick = 0.55 + 0.45 * Math.sin(moodT * f.speed + f.phase);
       f.light.intensity = f.base * Math.max(0.1, flick);
     }
   }
-
-  buildDecor(group, mats, walls, crates);
-  bakeGroundShade(colliders);
-  setMood('day');
-
-  // ---- spawns (feet positions) ----
-  const spawns = [
-    [-1300, 0, -1000], [0, 0, -1080], [1300, 0, -1000], [-600, 0, -820], [600, 0, -820],
-    [-1300, 0, 1000], [0, 0, 1150], [1300, 0, 1000], [-600, 0, 820], [600, 0, 820],
-    [-925, 0, 0], [925, 0, 60], [1234, 64, 0], [0, 0, -500],
-  ].map(p => new THREE.Vector3(p[0], p[1] + 1, p[2]));
-
-  // ---- waypoint graph for bot navigation ----
-  const wp = [
-    [0, 0, -950], [-1000, 0, -780], [1000, 0, -780],          // 0-2 T plaza
-    [0, 0, 950], [-1000, 0, 780], [1000, 0, 780],             // 3-5 CT plaza
-    [0, 0, -470], [0, 0, -160], [0, 0, 80], [0, 0, 460],      // 6-9 mid spine
-    [-925, 0, -720], [-925, 0, 0], [-925, 0, 720],            // 10-12 tunnels
-    [-625, 0, 280], [-360, 0, 280],                           // 13-14 passage
-    [800, 0, -720], [800, 0, -450], [925, 0, 60],             // 15-17 courtyard N
-    [1000, 0, 720], [1000, 0, 430], [560, 0, 0], [360, 0, 120], // 18-21 courtyard S/door
-    [-1500, 0, -700], [-1500, 0, 0], [-1500, 0, 700],         // 22-24 W alley
-    [1500, 0, -700], [1500, 0, 0], [1500, 0, 700],            // 25-27 E alley
-    [1234, 64, 0],                                            // 28 platform
-    [330, 0, -330], [-330, 0, -330],                          // 29-30 around mid low wall
-    [-860, 0, 280],                                           // 31 tunnel-side passage mouth
-    [500, 0, 48], [415, 0, 52], [500, 0, -48], [415, 0, -52], // 32-35 courtyard W door, both sides of the mid wall
-    [980, 0, 0],                                              // 36 foot of the platform steps
-    [-430, 0, 280], [-430, 0, 190], [-430, 0, 400],           // 37-39 passage mouth, around the container
-    [360, 0, -250], [360, 0, 230], [560, 0, 380], [560, 0, -250], // 40-43 mid / courtyard corners
-    [800, 0, -540], [580, 0, -540], [925, 0, -250],           // 44-46 courtyard N gate, around the container
-    [0, 0, 220], [560, 0, 200],                               // 47-48
-  ].map(p => ({ pos: new THREE.Vector3(p[0], p[1], p[2]), edges: [] }));
 
   function raycast(ox, oy, oz, dx, dy, dz, maxT) {
     let best = null;
@@ -429,7 +269,6 @@ export function buildWorld(scene) {
       }
     }
   }
-  linkWaypoints();
 
   // Closest linked waypoint that can actually be walked to from `pos` (or, failing that, seen).
   function nearestWp(pos) {
@@ -474,10 +313,7 @@ export function buildWorld(scene) {
     return [toPos.clone()];
   }
 
-  return {
-    colliders, shootables, radarRects, spawns, waypoints: wp, textures: tex, materials: mats,
-    raycast, losClear, walkClear, navPath, setMood, updateMood, setMapVariant,
-    set onLayoutChange(fn) { onLayoutChange = fn; },
-    bounds: { x1: -1600, z1: -1200, x2: 1600, z2: 1200 },
-  };
+  Object.assign(world, { raycast, losClear, walkClear, navPath, setMap, setMood, update });
+  setMap(MAP_IDS[0]);
+  return world;
 }

@@ -238,12 +238,13 @@ export const ZOMBIE_STYLE = {
   stalker: { label: 'Stalker', skin: 0xbfe6ff, cloth: 0x6fa0c8, pants: 0x4f6f96, scale: 0.9, eye: 0x6ff2ff },
   bomber: { label: 'Bomber', skin: 0xf2a25a, cloth: 0xb8432a, pants: 0x5a3a3a, scale: 1.12, eye: 0xfff06a },
   summoner: { label: 'Necromancer', skin: 0xb79cf0, cloth: 0x5a2f9a, pants: 0x35205e, scale: 1.24, eye: 0xff6af0 },
+  titan: { label: 'Titan', skin: 0xe8607e, cloth: 0x3a4a86, pants: 0x35265a, scale: 1.9, eye: 0xfff06a },
 };
 const BONE = 0xfff2cf, GORE = 0xd8344a, DARK = 0x2a1230;
 const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k).getHex();
 
 function zombieTorso(type) { // origin = centre of the 25x31x15 torso box
-  const c = ZOMBIE_STYLE[type], s = new Sculpt(), big = type === 'brute', robe = type === 'summoner';
+  const c = ZOMBIE_STYLE[type], s = new Sculpt(), big = type === 'brute' || type === 'titan', robe = type === 'summoner';
   s.blob(c.cloth, [big ? 28 : 23.5, 20, 15.5], [0, 5, 0], { round: 0.55, seg: 7, taper: 0.8 });
   s.blob(c.skin, [16, 13, 12], [0, -8, 0.4], { round: 0.6, seg: 5 });
   s.blob(c.pants, [19.5, 9, 13], [0, -14, 0], { round: 0.5, seg: 5 });
@@ -291,6 +292,9 @@ function zombieHead(type) { // origin = centre of the 16u head box
     s.ball(0xffc83a, 1.8, [0, 8.6, -7.4], 9);
   } else if (type === 'runner') {
     s.blob(c.cloth, [16.6, 12.4, 14], [0, 3.4, 2.8], { round: 0.7, seg: 6 }).box(shade(c.cloth, 0.7), [13.4, 2.2, 3], [0, 6.4, -5.8], [0.2, 0, 0], 0.9); // hood
+  } else if (type === 'titan') {
+    s.box(0x59607e, [16.8, 4.6, 15.8], [0, 6.2, 0.6], [0, 0, 0], 1.6).ball(0xffc83a, 1.7, [0, 6.2, -7.4], 9);
+    for (const x of [-1, 1]) s.limb(BONE, [x * 7, 6.4, 0], [x * 14, 9, -2], 2.8, 2.2, 9).limb(BONE, [x * 14, 9, -2], [x * 16.4, 17, -6], 2.2, 0.2, 9); // horns
   } else if (type === 'brute') {
     s.box(0x6a7088, [16.4, 5, 15.4], [0, 6.4, 0.6], [0, 0, 0.05], 1.8); // iron plate, bolted on
     for (const x of [-6, 6]) s.ball(BONE, 1.3, [x, 6.4, -7.2], 7);
@@ -302,7 +306,7 @@ function zombieHead(type) { // origin = centre of the 16u head box
 }
 
 function zombieArm(type) { // origin at the shoulder, reaching along -z
-  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = type === 'brute' ? 1.35 : type === 'runner' ? 0.85 : 1;
+  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = type === 'brute' || type === 'titan' ? 1.35 : type === 'runner' ? 0.85 : 1;
   s.limb(c.skin, [0, 0, 0.5], [0, -0.7, -11], 3.4 * k, 2.9 * k).limb(c.skin, [0, -0.7, -11], [0, 0.3, -19], 2.9 * k, 2.5 * k);
   s.limb(c.cloth, [0, 0.1, 1], [0, -0.4, -7], 4.5 * k, 4.4 * k, 10);
   if (type === 'summoner') s.limb(c.cloth, [0, -0.4, -7], [0, -1.6, -16], 4.4, 5.8, 11);
@@ -316,7 +320,7 @@ function zombieArm(type) { // origin at the shoulder, reaching along -z
 }
 
 function zombieLeg(type, lower) {
-  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = type === 'brute' ? 1.2 : 1;
+  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = type === 'brute' || type === 'titan' ? 1.2 : 1;
   if (!lower) s.limb(c.pants, [0, -1, 0], [0, -13.5, -0.5], 5.2 * k, 4.4 * k, 10);
   else {
     s.limb(c.pants, [0, 0, 0], [0, -5, 0.5], 4.4 * k, 4.3 * k, 10).limb(c.skin, [0, -5, 0.5], [0, -11.4, 0.6], 3 * k, 2.8 * k, 9);
@@ -336,6 +340,8 @@ function zombieGlow(type, where) {
   } else if (type === 'bomber') {
     s.blob(patches([0xff4a1e, 0xff7a1e, 0xffa82a, 0xffd23a], 0.7, 1), [18, 18, 15], [0, -2, -3.8], { round: 0.9, seg: 12 });
     for (const x of [-8.5, 8.5]) s.ball(0xfff06a, 1.8, [x, 11.4, 7.5], 8);
+  } else if (type === 'titan') { // cracks with fire inside
+    for (const [x, y, len, r] of [[-5, 9, 8, 0.7], [1, 6, 9, -0.5], [6, 10, 7, 0.4], [3, 0, 6, 1.1], [-7, 1, 5, -0.8]]) s.box(0xffb02a, [1.7, len, 1.6], [x, y, -8], [0, 0, r], 0.4);
   } else if (type === 'summoner') {
     for (let i = 0; i < 5; i++) s.box(0xff7af2, [1.5, 4, 0.8], [-6 + i * 3, -2 + (i % 2) * 3, -8.4], [0, 0, i * 0.7], 0.3);
     s.ball(0xffa6f8, 2.8, [0, 8.6, -8], 12);
@@ -374,7 +380,7 @@ export class ZombieModel {
       return shin;
     });
     for (const [where, parent] of [['head', p.head], ['torso', p.torso]]) {
-      if (where === 'torso' && !['spitter', 'bomber', 'summoner'].includes(type)) continue;
+      if (where === 'torso' && !['spitter', 'bomber', 'summoner', 'titan'].includes(type)) continue;
       parent.add(new THREE.Mesh(cached(`${type}glow${where}`, () => zombieGlow(type, where)), glowMat));
     }
     this.hitParts = [
@@ -383,12 +389,14 @@ export class ZombieModel {
     for (const [mesh, part] of this.hitParts) mesh.userData = { ...owner, part };
   }
 
-  setStride(sway) {
-    const p = this.parts;
+  // reach: 0 = arms out in front, 1 = raised to strike, below 0 = brought down.
+  setStride(sway, reach = 0) {
+    const p = this.parts, calm = 1 - Math.min(1, Math.abs(reach)), arms = -0.85 + (reach > 0 ? 2.1 : 0.5) * reach;
     p.legL.rotation.x = sway;
     p.legR.rotation.x = -sway;
-    p.armL.rotation.x = -0.85 - sway * 0.55;
-    p.armR.rotation.x = -0.85 + sway * 0.55;
+    p.armL.rotation.x = arms - sway * 0.55 * calm;
+    p.armR.rotation.x = arms + sway * 0.55 * calm;
+    p.torso.rotation.x = 0.08 - reach * 0.16;
     this.shins[0].rotation.x = -Math.max(0, -sway) * 1.1;
     this.shins[1].rotation.x = -Math.max(0, sway) * 1.1;
   }

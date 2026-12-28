@@ -5,6 +5,7 @@ import { TILES, crateGeometry } from './decor.js';
 import { gunMaterials, heldGunGeometry } from './gunModels.js';
 import { vestGeometry } from './characters.js';
 import { WEAPONS } from './weapons.js';
+import { SHOP } from './zombieRules.js';
 
 // ---------------- barricades ----------------
 const BOARDS = 10;
@@ -35,13 +36,41 @@ export function barricadeMesh(w, d, height, mats) {
 }
 
 // ---------------- buy stations ----------------
-const KIND_COLOR = { wall: 0xffc83a, armor: 0x3aa0ff, box: 0xb060ff };
+const KIND_COLOR = { gun: 0xffc83a, armor: 0x3aa0ff, box: 0xb060ff, forge: 0xff7a2a };
+export const PERK_COLOR = { vigor: 0xff4d6a, hands: 0xffb02a, legs: 0x34d8c0, wind: 0x7cc4ff };
 
-export function buyStation(spot, mats) {
-  const g = new THREE.Group(), color = KIND_COLOR[spot.kind];
+// A soda bottle with a sign on its label: heart, arrows, bolt or wings.
+function sodaGeometry(perk) {
+  const k = new Kit(), c = PERK_COLOR[perk], WHITE = 0xfffaf0;
+  const profile = [[0, -15], [7, -15], [7.6, -14], [7.6, 1], [6.4, 5], [3, 9.4], [2.7, 14], [3.2, 14.4], [3.2, 15.6], [0, 15.6]];
+  k.add('m', c, new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), 20));
+  k.cyl('m', 0xffd02e, 3.7, 2.4, [0, 16.6, 0], { axis: 'y', seg: 14 }).cyl('m', WHITE, 7.9, 11, [0, -6.5, 0], { axis: 'y', seg: 20 });
+  const sign = {
+    vigor: [[0, -4], [-4, 0], [-4, 2.4], [-2, 3.6], [0, 2], [2, 3.6], [4, 2.4], [4, 0]],
+    hands: [[-4, 0], [0, 4], [0, 1.6], [4, 1.6], [4, -1.6], [0, -1.6], [0, -4]],
+    legs: [[1, 4.6], [-3.4, -0.6], [-0.6, -0.6], [-1.6, -4.6], [3.2, 0.8], [0.5, 0.8]],
+    wind: [[0, 4.6], [-4, 0.4], [-1.6, 0.4], [-1.6, -4], [1.6, -4], [1.6, 0.4], [4, 0.4]],
+  }[perk];
+  const shape = new THREE.Shape(sign.map(([x, y]) => new THREE.Vector2(x, y)));
+  for (const turn of [0, Math.PI]) k.add('m', c, new THREE.ExtrudeGeometry(shape, { depth: 1.2, bevelEnabled: false }).translate(0, -6.5, 7.4).rotateY(turn));
+  return k.build().base.m;
+}
+
+// An anvil with a hammer on it.
+function anvilGeometry() {
+  const k = new Kit(), IRON = 0x6a7294, DARK = 0x4a4f70;
+  k.box('m', DARK, [20, 5, 13], [0, -9, 0], { bev: 1 }).box('m', IRON, [10, 8, 8], [0, -3, 0], { bev: 0.8 }).box('m', IRON, [24, 7, 12], [0, 4, 0], { bev: 1 });
+  k.add('m', IRON, new THREE.ConeGeometry(5, 13, 12).rotateZ(Math.PI / 2), [-17, 4.4, 0]);
+  k.limb('m', 0xc98a55, [-2, 9, 1], [16, 17, 1], 1.2, 1.2, 8).box('m', 0xffc83a, [6, 11, 7], [-3, 9.6, 1], { bev: 0.8, r: [0, 0, 0.42] });
+  return k.build().base.m;
+}
+
+// spot: [item, x, y, z] from the map.
+export function buyStation([id, x, y, z], mats) {
+  const { kind } = SHOP[id], g = new THREE.Group(), color = PERK_COLOR[id] ?? KIND_COLOR[kind];
   const glow = new THREE.MeshBasicMaterial({ color });
   const add = (geo, mat, parent = g) => { const m = new THREE.Mesh(geo, mat); parent.add(m); return m; };
-  const big = spot.kind === 'box', s = big ? 30 : 20;
+  const big = kind === 'box' || kind === 'forge', s = big ? 30 : 20;
   const base = add(crateGeometry(s), mats.wood);
   base.position.y = s / 2;
   base.castShadow = base.receiveShadow = true;
@@ -51,23 +80,25 @@ export function buyStation(spot, mats) {
   add(merge(strips), glow);
 
   const item = g.userData.item = new THREE.Group();
-  item.position.y = s + 17;
+  item.position.y = s + (kind === 'perk' ? 20 : 17);
   g.add(item);
-  if (big) {
+  if (kind === 'box') {
     const mark = new Kit(); // a question mark
     mark.add('glow', 0xffffff, new THREE.TorusGeometry(5, 1.5, 8, 20, Math.PI * 1.35).rotateZ(-Math.PI * 0.42), [0, 5, 0]);
     mark.cyl('glow', 0xffffff, 1.5, 5, [0.2, -2.4, 0], { axis: 'y', seg: 8 });
     mark.add('glow', 0xffffff, new THREE.SphereGeometry(1.9, 10, 8), [0.2, -8, 0]);
     add(mark.build().base.glow, glow, item);
-  } else if (spot.kind === 'armor') {
+  } else if (kind === 'armor') {
     add(vestGeometry(), gunMaterials().cloth, item).castShadow = true;
+  } else if (kind === 'perk' || kind === 'forge') {
+    add(kind === 'perk' ? sodaGeometry(id) : anvilGeometry(), gunMaterials().held, item).castShadow = true;
   } else {
-    const gun = add(heldGunGeometry(spot.item, WEAPONS[spot.item].vm.muzzle), gunMaterials().held, item);
+    const gun = add(heldGunGeometry(id, WEAPONS[id].vm.muzzle), gunMaterials().held, item);
     gun.geometry.computeBoundingBox();
     gun.geometry.boundingBox.getCenter(gun.position).negate();
     gun.castShadow = true;
   }
-  g.position.set(spot.x, spot.y, spot.z);
+  g.position.set(x, y, z);
   return g;
 }
 

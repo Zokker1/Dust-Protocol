@@ -3,6 +3,7 @@
 // gunModels.js), and the Arsenal state machine (draw / fire / reload / zoom / inspect).
 import * as THREE from 'three';
 import { clamp, lerp, mulberry32 } from './utils.js';
+import { spareAmmo } from './zombieRules.js';
 import { WEAPON_STATS } from './weaponStats.js';
 import { buildViewGun } from './gunModels.js';
 
@@ -184,9 +185,12 @@ export class Arsenal {
     this.equip('usp', true);
   }
 
+  // Most spare ammo a gun can have with it: more in zombie co-op, where it is not free.
+  spare(id) { return this.game.matchMode === 'zombies' ? spareAmmo(id, WEAPONS[id].reserve) : WEAPONS[id].reserve; }
+
   give(id, silent = false) {
     const def = WEAPONS[id];
-    this.owned[id] = def.melee ? {} : { mag: def.mag, reserve: def.reserve };
+    this.owned[id] = def.melee ? {} : { mag: def.mag, reserve: this.spare(id) };
     // bought weapon replaces same-slot weapon
     for (const oid in this.owned) {
       if (oid !== id && WEAPONS[oid].slot === def.slot) delete this.owned[oid];
@@ -197,15 +201,23 @@ export class Arsenal {
   refillAll() {
     for (const id in this.owned) {
       const def = WEAPONS[id];
-      if (!def.melee) { this.owned[id].mag = def.mag; this.owned[id].reserve = def.reserve; }
+      if (!def.melee) { this.owned[id].mag = def.mag; this.owned[id].reserve = this.spare(id); }
+    }
+  }
+
+  // n magazines of spare ammo for one gun, or for all of them.
+  addMags(n, only = null) {
+    for (const id in this.owned) {
+      if (WEAPONS[id].melee || (only && id !== only)) continue;
+      this.owned[id].reserve = Math.min(this.spare(id), this.owned[id].reserve + WEAPONS[id].mag * n);
     }
   }
 
   refillWeapon(id) {
     const def = WEAPONS[id], a = this.owned[id];
     if (!def || def.melee || !a) return false;
-    a.reserve = def.reserve;
-    if (id === this.currentId) a.mag = def.mag;
+    a.reserve = this.spare(id);
+    a.mag = def.mag;
     return true;
   }
 
@@ -398,7 +410,7 @@ export class Arsenal {
     if (!def) return;
     this.cooldown -= dt;
     this.sinceShot += dt;
-    this.stateT += dt;
+    this.stateT += this.state === 'reload' ? dt / this.game.reloadMul : dt;
 
     // recoil index recovery
     if (this.sinceShot > (def.auto ? 0.13 : 0.2)) {

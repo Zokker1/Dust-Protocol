@@ -14,7 +14,7 @@ export const WEAPON_STATS = {
 
 // Damage multipliers per hitbox.
 export const PLAYER_PART_MULT = { head: 4, torso: 1, arm: 1, leg: 0.75 };
-export const ZOMBIE_PART_MULT = { head: 1.65, torso: 1, arm: 0.8, leg: 0.72 };
+export const ZOMBIE_PART_MULT = { head: 2, torso: 1, arm: 0.8, leg: 0.72 };
 export const MELEE_HEAD_MULT = { player: 1.5, zombie: 1.65 };
 
 export const GRENADE_LOADOUT = { frag: 2, molotov: 1 };

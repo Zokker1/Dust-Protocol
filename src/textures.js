@@ -28,7 +28,7 @@ function noiseField(size, seed, cells, octaves = 4, gain = 0.5) {
   return out;
 }
 
-function canvasTexture(c, { srgb = true, repeat = true } = {}) {
+export function canvasTexture(c, { srgb = true, repeat = true } = {}) {
   const t = new THREE.CanvasTexture(c);
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
@@ -36,21 +36,21 @@ function canvasTexture(c, { srgb = true, repeat = true } = {}) {
   return t;
 }
 
-function newCanvas(w, h = w) {
+export function newCanvas(w, h = w) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   return [c, c.getContext('2d')];
 }
 
 // A wobbly closed shape around the origin, as a list of points.
-function blobPoints(rng, rx, ry = rx, n = 9, wobble = 0.28) {
+export function blobPoints(rng, rx, ry = rx, n = 9, wobble = 0.28) {
   const turn = rng() * 6.28;
   return Array.from({ length: n }, (_, i) => {
     const a = turn + i / n * Math.PI * 2, k = 1 - wobble + rng() * wobble * 2;
     return [Math.cos(a) * rx * k, Math.sin(a) * ry * k];
   });
 }
-function tracePoints(g, pts) { // smooth curve through the middles of the sides
+export function tracePoints(g, pts) { // smooth curve through the middles of the sides
   const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], n = pts.length;
   g.beginPath();
   g.moveTo(...mid(pts[n - 1], pts[0]));
@@ -59,7 +59,7 @@ function tracePoints(g, pts) { // smooth curve through the middles of the sides
 }
 
 // A brush stroke: thick in the middle, thin at the ends.
-function stroke(g, x1, y1, x2, y2, width, bow = 0) {
+export function stroke(g, x1, y1, x2, y2, width, bow = 0) {
   const nx = -(y2 - y1), ny = x2 - x1, len = Math.hypot(nx, ny) || 1;
   const at = (k) => [(x1 + x2) / 2 + nx / len * (bow + k), (y1 + y2) / 2 + ny / len * (bow + k)];
   g.beginPath();
@@ -81,7 +81,7 @@ function crack(g, rng, x, y, angle, len, width) {
 }
 
 // A repeating tile. draw(g, rng, put): put(x, y, reach, fn) draws around (x, y), also across the seams.
-function tile(size, seed, base, draw) {
+export function tile(size, seed, base, draw) {
   const [c, g] = newCanvas(size);
   g.fillStyle = base;
   g.fillRect(0, 0, size, size);
@@ -95,14 +95,14 @@ function tile(size, seed, base, draw) {
   return canvasTexture(c);
 }
 
-function patches(g, rng, put, size, count, colors, min, max, flat = 0.7) {
+export function patches(g, rng, put, size, count, colors, min, max, flat = 0.7) {
   for (let i = 0; i < count; i++) {
     const r = min + rng() * (max - min), pts = blobPoints(rng, r, r * flat, 10), color = colors[i % colors.length];
     put(rng() * size, rng() * size, r * 1.4, () => { g.fillStyle = color; tracePoints(g, pts); g.fill(); });
   }
 }
 
-const pick = (list, rng) => list[rng() * list.length | 0];
+export const pick = (list, rng) => list[rng() * list.length | 0];
 
 // Bricks filling the current clip region.
 function bricks(g, rng, x1, y1, x2, y2, w, h, colors, joint) {

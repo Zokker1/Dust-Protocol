@@ -16,8 +16,11 @@ import { GrenadeManager } from './grenades.js';
 import { LootManager } from './loot.js';
 import { PickupManager, POWER_COLOR, POWER_MATERIALS } from './pickups.js';
 import { DAMAGE_MUL, DROPS, PICKUPS, SPEED_MUL } from './powerups.js';
-import { BUY_SPOTS, BUY_RADIUS, BUY_Y_TOLERANCE } from './buyspots.js';
-import { BARRICADES, BARRICADE_HP, BARRICADE_RADIUS } from './barricades.js';
+import {
+  BARRICADE_HP, BARRICADE_RADIUS, DEFAULT_DIFFICULTY, DIFFICULTIES, DROP_MAGS, FORGE, PERKS, SHOP, SHOP_RADIUS, SHOP_Y_TOLERANCE, forgeDamage,
+} from './zombieRules.js';
+import { MAPS, pickMap } from './maps/index.js';
+import { HAZARD_MATERIALS, Hazards } from './hazards.js';
 import { GRENADE_LOADOUT, MELEE_HEAD_MULT, PLAYER_PART_MULT, ZOMBIE_PART_MULT, bulletDamage } from './weaponStats.js';
 import { gunMaterials } from './gunModels.js';
 import { WARMUP_MATERIALS } from './characters.js';
@@ -32,6 +35,7 @@ const DEFAULTS = {
   sens: 1.0, vol: 0.7, fov: 75,
   xhColor: '#3aff3a', xhSize: 8, xhGap: 5, xhThick: 2, xhDot: false,
   diff: 'normal', bots: 6,
+  map: 'random', zombieDiff: DEFAULT_DIFFICULTY,
 };
 function loadSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dustproto') || '{}') }; }
@@ -60,7 +64,7 @@ const DEFAULT_MENU_FOOT = [
 ].join('<br>');
 const ZOMBIE_MENU_FOOT = [
   'Survive round after round with friends on this server. Every round brings more of them, and tougher ones.',
-  'Knock them out for cash, buy guns in the outpost, and grab what they drop.',
+  'Knock them out for cash: guns, armor, perks and upgrades cost money, and so does ammo. Every fifth round a Titan comes.',
 ].join('<br>');
 
 class Game {
@@ -92,6 +96,7 @@ class Game {
     this.remotes = new RemotePlayerManager(this);
     this.zombies = new ZombieManager(this);
     this.grenades = new GrenadeManager(this);
+    this.hazards = new Hazards(this);
     this.loot = new LootManager(this);
     this.pickups = new PickupManager(this);
     this.net = new NetworkClient(this);
@@ -101,6 +106,8 @@ class Game {
     this.pendingOnlineMode = 'deathmatch';
     this.menuTheme = 'default';
     this.zombieState = null;
+    this.perks = new Set(); // zombie co-op: perks bought, and the level each gun has been forged to
+    this.forged = {};
     this.arsenal = new Arsenal(this);
     this.hud.applyCrosshair(this.settings);
     this.hud.refreshAmmo();
@@ -140,7 +147,7 @@ class Game {
       eyePos: () => this.player.eyePos(),
     };
     this.activeBuySpot = null;
-    this.buyIsAmmo = false;
+    this.offer = null; // what the station next to you sells
     this.downed = false;
     this.downBleed = 0;
     this.reviveTarget = null;
@@ -148,8 +155,8 @@ class Game {
     this.reviveProgById = {};
     this.repairTarget = null;
     this.repairing = false;
-    this.buildBuyMarkers();
-    this.buildBarricades();
+    this.world.onMapChange = () => this.fitMap();
+    this.fitMap();
 
     this.input = {
       keys: new Set(),
@@ -190,12 +197,32 @@ class Game {
   }
 
   warmup() {
-    this.effects.warmup(() => this.render(), this.camera, [...WARMUP_MATERIALS, ...POWER_MATERIALS, ...Object.values(gunMaterials())]);
+    this.effects.warmup(() => this.render(), this.camera, [...WARMUP_MATERIALS, ...POWER_MATERIALS, ...HAZARD_MATERIALS, ...Object.values(gunMaterials())]);
   }
 
   setMood(mood) {
     this.world.setMood(mood);
     this.warmup(); // the moods use different lights
+  }
+
+  // Whatever belongs to a map besides the map itself.
+  fitMap() {
+    this.hud.setMap(this.world.map);
+    this.pickups.setMap(this.world.map);
+    this.buildBuyMarkers();
+    this.buildBarricades();
+  }
+
+  get zombieMode() { return this.online && this.matchMode === 'zombies'; }
+  get maxHp() { return this.perks.has('vigor') ? PERKS.vigor.maxHp : 100; }
+  get reloadMul() { return this.perks.has('hands') ? PERKS.hands.reload : 1; }
+
+  setVitals(hp, armor) {
+    if (hp === this.hp && armor === this.armor) return;
+    this.hp = hp;
+    this.armor = armor;
+    this.hud.setHealth(hp);
+    this.hud.setArmor(armor);
   }
 
   get playerAlive() { return this.state === 'playing' || this.state === 'paused'; }
@@ -337,6 +364,42 @@ class Game {
       }
     };
     $('btnEndMenu').onclick = () => this.toMenu();
+    this.bindPicker('mapPick', 'map', [['random', { label: 'Random' }], ...Object.entries(MAPS).map(([id, map]) => [id, { label: map.name, blurb: map.blurb }])], (id) => {
+      if (this.state === 'menu' && MAPS[id]) { this.world.setMap(id); this.warmup(); }
+    });
+    this.bindPicker('diffPick', 'zombieDiff', Object.entries(DIFFICULTIES));
+  }
+
+  // A row of buttons for one setting: options are [value, { label, blurb }].
+  bindPicker(id, key, options, onPick = null) {
+    const root = document.getElementById(id), row = root.querySelector('.pick-row'), note = root.querySelector('small');
+    const show = () => {
+      const value = this.settings[key];
+      for (const b of row.children) b.setAttribute('aria-pressed', b.dataset.value === value);
+      note.textContent = options.find(([v]) => v === value)?.[1].blurb ?? '';
+      this.showBest();
+    };
+    if (!options.some(([v]) => v === this.settings[key])) this.settings[key] = DEFAULTS[key];
+    row.innerHTML = options.map(([v, o]) => `<button type="button" data-value="${v}">${o.label}</button>`).join('');
+    row.onclick = (e) => {
+      const value = e.target.closest('button')?.dataset.value;
+      if (!value) return;
+      this.settings[key] = value;
+      localStorage.setItem('dustproto', JSON.stringify(this.settings));
+      show();
+      onPick?.(value);
+    };
+    show();
+  }
+
+  // Best round reached in zombie co-op, by map and difficulty.
+  bestRounds() {
+    try { return JSON.parse(localStorage.getItem('dustproto_best')) || {}; } catch { return {}; }
+  }
+  showBest() {
+    const all = this.bestRounds(), { map, zombieDiff } = this.settings;
+    const best = Math.max(0, ...(MAPS[map] ? [map] : Object.keys(MAPS)).map(id => all[`${id}/${zombieDiff}`] || 0));
+    document.getElementById('bestRound').textContent = best ? `Your best: round ${best}` : 'No record yet';
   }
 
   showZombieMenu() {
@@ -346,6 +409,7 @@ class Game {
     document.getElementById('menuSub').textContent = ZOMBIE_MENU_SUB;
     document.getElementById('menuFoot').innerHTML = ZOMBIE_MENU_FOOT;
     document.getElementById('howPanel').classList.add('hidden');
+    this.showBest();
     this.audio.setMenuMusic(ZOMBIE_MENU_MUSIC);
     this.audio.startMenuMusic();
   }
@@ -414,7 +478,7 @@ class Game {
     const desc = panel.querySelector('p');
     if (title) title.textContent = mode === 'zombies' ? 'ZOMBIE CO-OP' : 'ONLINE DEATHMATCH';
     if (desc) desc.textContent = mode === 'zombies'
-      ? 'Survive escalating zombie rounds with friends on this server.'
+      ? 'Play alone or with friends on this server. Whoever starts the match picks the map and the difficulty.'
       : 'Join the shared server. Open the same URL in another browser tab or send the link to a friend.';
     nameEl.value = localStorage.getItem('dustproto_name') || 'Player';
     panel.classList.remove('hidden');
@@ -433,7 +497,7 @@ class Game {
       this.audio.stopMenuMusic();
       this.audio.init();
       this.audio.setVolume(this.settings.vol);
-      await this.net.connect(name, this.pendingOnlineMode || 'deathmatch');
+      await this.net.connect(name, this.pendingOnlineMode || 'deathmatch', { map: this.settings.map, difficulty: this.settings.zombieDiff });
       document.getElementById('onlineStatus').classList.add('hidden');
       this.startOnlineMatch();
     } catch (e) {
@@ -512,10 +576,8 @@ class Game {
     this.deaths = this.net.selfState?.deaths ?? 0;
     this.timeLeft = 0;
     this.hp = 100;
-    this.armor = 100;
-    this.arsenal.giveDefaultLoadout();
-    this.arsenal.give('ak', true);
-    this.arsenal.equip('ak', true);
+    this.armor = 0;
+    this.arsenal.giveDefaultLoadout(); // the server sends the real one when the match starts
     if (this.net.selfState) {
       this.applyServerPlayerState(this.net.selfState);
     } else {
@@ -545,7 +607,29 @@ class Game {
     this.boosts = {};
     this.combo = this.streak = 0;
     this.lastKillT = -99;
+    this.perks.clear();
+    this.forged = {};
+    this.hazards.clear();
+    this.shakeV = 0;
+    this.hud.setPerks();
+    this.hud.setBoss(null);
     this.hud.clearFight();
+  }
+
+  takeLoadout({ guns, perks, forged, nades, hp, armor, points }) {
+    this.perks = new Set(perks);
+    this.forged = forged;
+    this.nades = nades;
+    this.points = points;
+    this.arsenal.giveDefaultLoadout();
+    for (const id of guns) this.arsenal.give(id, true);
+    this.arsenal.equip(guns.at(-1), true);
+    this.setVitals(hp, armor);
+    this.hud.setHealth(hp);
+    this.hud.setPoints(points);
+    this.hud.setPerks();
+    this.hud.refreshNades();
+    this.hud.refreshAmmo();
   }
 
   updateZombieHud() {
@@ -556,6 +640,40 @@ class Game {
       : `R${zs.round || 1}`;
     this.hud.setTimer(roundLabel);
     this.hud.setScores(this.score, zs.remaining ?? this.zombies.zombies.size);
+    this.hud.setBoss(this.zombies.bosses());
+  }
+
+  // A Titan announces what it is about to do, does it, or runs into a wall.
+  titanAct({ id, act, dur, radius, pos }) {
+    const z = this.zombies.get(id), at = pos ? new THREE.Vector3(...pos) : z?.pos;
+    if (!at) return;
+    const near = Math.max(0, 1 - at.distanceTo(this.player.pos) / 900);
+    if (act === 'slam') { this.hazards.slam(at, radius, dur); z?.strike(dur); this.zombies.voice(id, 'zombie_attack'); }
+    else if (act === 'aim' && z) { this.hazards.charge(z, dur); z.strike(dur); this.zombies.voice(id, 'zombie_groan'); }
+    else if (act === 'boom') {
+      this.hazards.wave(at, radius);
+      this.effects.dust(at, 18);
+      this.effects.word('SLAM!', at.clone().setY(at.y + 120), '#ff5a36', 110);
+      this.audio.play('explosion', at, 0.8);
+      this.shake(near);
+    } else if (act === 'crash') {
+      if (z) z.dazeT = dur;
+      this.effects.dust(at, 12);
+      this.effects.word('CRASH!', at.clone().setY(at.y + 150), '#ffd23a', 100);
+      this.audio.play('explosion', at, 1.2);
+      this.shake(near * 0.6);
+    }
+  }
+
+  shake(v) { this.shakeV = Math.max(this.shakeV || 0, v); }
+
+  // A heavy blow throws the player away from where it came from.
+  knockBack(from, push) {
+    const d = this.player.pos.clone().sub(from).setY(0).normalize();
+    this.player.vel.addScaledVector(d, push);
+    this.player.vel.y = Math.max(this.player.vel.y, push * 0.45);
+    this.player.onGround = false;
+    this.shake(0.8);
   }
 
   applyServerPlayerState(data) {
@@ -576,6 +694,10 @@ class Game {
 
   endOnlineMatch(board) {
     this.state = 'end';
+    this.downed = false;
+    this.hud.hideDeath();
+    this.hud.hideDowned();
+    this.hud.setBoss(null);
     this.suppressPause = true;
     if (document.pointerLockElement) document.exitPointerLock();
     setTimeout(() => { this.suppressPause = false; }, 100);
@@ -584,8 +706,11 @@ class Game {
     if (this.net.mode === 'zombies' || this.matchMode === 'zombies') {
       this.audio.play('lose');
       document.getElementById('endTitle').textContent = 'OVERRUN';
+      const { round = 0, difficulty = DEFAULT_DIFFICULTY } = this.zombieState ?? {}, all = this.bestRounds(), key = `${this.world.map.id}/${difficulty}`;
+      const record = round > (all[key] || 0);
+      if (record) localStorage.setItem('dustproto_best', JSON.stringify({ ...all, [key]: round }));
       document.getElementById('endSub').textContent =
-        `Squad reached round ${this.zombieState?.round ?? 0}. Your score: ${me.kills}.`;
+        `${this.world.map.name}, ${DIFFICULTIES[difficulty].label}: you made it to round ${round}. ${record ? 'New record!' : `Your best is round ${all[key]}.`} Score: ${me.kills}.`;
     } else {
       const won = me.kills >= (top?.kills ?? 0) && (top?.id === this.net.id || me.kills > (top?.kills ?? 0));
       this.audio.play(won ? 'win' : 'lose');
@@ -599,6 +724,7 @@ class Game {
     })));
     this.pickups.setActive(false);
     this.grenades.clear();
+    this.hazards.clear();
     this.loot.clear();
     this.downed = false;
     this.hud.hideDowned();
@@ -628,16 +754,19 @@ class Game {
   }
 
   // Co-op down state: you crawl and can still fire, bleeding out until a teammate revives you.
-  goDown(bleedout, by) {
+  // With a Second Wind you get up by yourself instead.
+  goDown(bleedout, wind) {
     this.downed = true;
-    this.downBleed = bleedout || 32;
+    this.downBleed = this.downTime = bleedout || 32;
+    this.downWind = wind;
+    if (wind) { this.perks.delete('wind'); this.hud.setPerks(); }
     this.state = this.aliveState;
     this.player.dead = false;
     this.releaseTriggers();
     this.hp = Math.max(1, this.hp);
     this.audio.play('hit');
     this.hud.hideDeath();
-    this.hud.showDowned(by);
+    this.hud.showDowned(wind);
   }
 
   reviveSelf(hp) {
@@ -647,19 +776,19 @@ class Game {
     this.invulnT = 1.0;
     this.hud.setHealth(this.hp);
     this.hud.hideDowned();
-    this.hud.centerMsg('REVIVED', 1.4);
+    this.hud.centerMsg('BACK IN IT!', 1.4);
     this.audio.play('buy');
   }
 
-  respawnFromServer(x, y, z) {
+  respawnFromServer({ x, y, z, hp = 100, armor = 100, zombie = false }) {
     this.downed = false;
     this.hud.hideDowned();
     this.player.respawn(new THREE.Vector3(x, y, z));
-    this.hp = 100;
-    this.armor = 100;
+    this.hp = hp;
+    this.armor = armor;
     this.invulnT = 0.8;
-    this.arsenal.refillAll();
-    this.refillNades();
+    if (zombie) this.arsenal.addMags(1);
+    else { this.arsenal.refillAll(); this.refillNades(); }
     this.arsenal.equip(this.arsenal.slotWeapon(1) || this.arsenal.slotWeapon(2), true);
     this.hud.setHealth(this.hp);
     this.hud.setArmor(this.armor);
@@ -691,7 +820,8 @@ class Game {
     this.lastMatchWasOnline = false;
     this.matchMode = 'deathmatch';
     this.setMood('day');
-    this.world.setMapVariant(Math.random() < 0.5);
+    const { id, variant } = pickMap(this.settings.map);
+    this.world.setMap(id, variant);
     this.audio.stopMenuMusic();
     this.remotes.clear();
     this.zombies.clear();
@@ -764,13 +894,14 @@ class Game {
     }
     this.matchMode = 'deathmatch';
     this.grenades.clear();
+    this.hazards.clear();
     this.loot.clear();
     this.downed = false;
     this.reviveTarget = null;
     this.repairTarget = null;
     this.repairing = false;
     this.hud.hideDowned();
-    this.world.setMapVariant(false);
+    this.world.setMap(this.world.map.id);
     this.setBuyMarkers(false);
     this.pickups.setActive(false);
     this.resetFight();
@@ -806,6 +937,7 @@ class Game {
     document.getElementById('endBoard').innerHTML = this.hud.boardRows();
     this.pickups.setActive(false);
     this.grenades.clear();
+    this.hazards.clear();
     this.loot.clear();
     this.downed = false;
     this.hud.hideDowned();
@@ -851,13 +983,13 @@ class Game {
 
   // ---------------- buy stations (Zombie Co-op) ----------------
   buildBuyMarkers() {
-    this.buyMarkers = [];
-    for (const s of BUY_SPOTS) {
-      const m = buyStation(s, this.world.materials);
-      m.visible = false;
+    for (const m of this.buyMarkers ?? []) this.scene.remove(m);
+    this.buyMarkers = this.world.map.shops.map((spot) => {
+      const m = buyStation(spot, this.world.materials);
+      m.visible = this.zombieMode;
       this.scene.add(m);
-      this.buyMarkers.push(m);
-    }
+      return m;
+    });
   }
 
   setBuyMarkers(v) {
@@ -866,14 +998,15 @@ class Game {
   }
 
   buildBarricades() {
+    for (const b of this.barricades?.values() ?? []) this.scene.remove(b.mesh);
     this.barricades = new Map();
-    for (const b of BARRICADES) {
+    for (const b of this.world.map.barricades) {
       const w = Math.max(14, b.x2 - b.x1), d = Math.max(14, b.z2 - b.z1);
       const mesh = barricadeMesh(w, d, 130, this.world.materials);
       mesh.position.set((b.x1 + b.x2) / 2, 0, (b.z1 + b.z2) / 2);
       mesh.visible = false;
       this.scene.add(mesh);
-      this.barricades.set(b.id, { mesh, hp: BARRICADE_HP, max: BARRICADE_HP, cx: (b.x1 + b.x2) / 2, cz: (b.z1 + b.z2) / 2 });
+      this.barricades.set(b.id, { mesh, hp: BARRICADE_HP, max: BARRICADE_HP, cx: (b.x1 + b.x2) / 2, cz: (b.z1 + b.z2) / 2, half: Math.max(w, d) / 2 });
     }
   }
 
@@ -927,7 +1060,7 @@ class Game {
     if (Math.abs(p.y) < 150) {
       for (const [id, b] of this.barricades) {
         if (b.hp >= b.max) continue;
-        const d = Math.hypot(p.x - b.cx, p.z - b.cz);
+        const d = Math.hypot(p.x - b.cx, p.z - b.cz) - Math.max(0, b.half - 60);
         if (d < rbD) { rbD = d; rbId = id; rbB = b; }
       }
     }
@@ -940,29 +1073,59 @@ class Game {
     }
     this.repairTarget = null;
     this.repairing = false;
-    let best = null, bestD = BUY_RADIUS;
-    for (const s of BUY_SPOTS) {
-      if (Math.abs(p.y - s.y) > BUY_Y_TOLERANCE) continue;
-      const d = Math.hypot(p.x - s.x, p.z - s.z);
-      if (d < bestD) { bestD = d; best = s; }
+    let best = null, bestD = SHOP_RADIUS;
+    for (const s of this.world.map.shops) {
+      if (Math.abs(p.y - s[2]) > SHOP_Y_TOLERANCE) continue;
+      const d = Math.hypot(p.x - s[1], p.z - s[3]);
+      if (d < bestD) { bestD = d; best = s[0]; }
     }
     this.activeBuySpot = best;
-    if (best) {
-      const owns = best.kind === 'wall' && best.refill && this.arsenal.owned[best.item];
-      this.buyIsAmmo = !!owns;
-      const price = owns ? best.refill : best.price;
-      const label = owns ? `Refill ${best.label} ammo` : best.label;
-      this.hud.setBuyPrompt(`[E] ${label} — $${price}`, this.points >= price);
-    } else {
-      this.buyIsAmmo = false;
-      this.hud.setBuyPrompt(null);
+    this.offer = best ? this.offerOf(best) : null;
+    const { offer } = this;
+    if (offer) this.hud.setBuyPrompt(offer.price ? `[E] ${offer.text} \u2014 $${offer.price}` : offer.text, offer.price ? this.points >= offer.price : false);
+    else this.hud.setBuyPrompt(null);
+  }
+
+  // What a station would sell you now: { text, price, ammo }. No price: nothing more to get there.
+  offerOf(id) {
+    const ware = SHOP[id];
+    if (ware.kind === 'gun' && this.arsenal.owned[id]) return { text: `${ware.label} ammo`, price: ware.refill, ammo: true };
+    if (ware.kind === 'perk' && this.perks.has(id)) return { text: `${PERKS[id].label}: you have it` };
+    if (ware.kind === 'armor' && this.armor >= 100) return { text: 'Your armor is fine' };
+    if (ware.kind === 'forge') {
+      const gun = this.arsenal.def, next = FORGE[this.forged[gun.id] ?? 0];
+      if (gun.melee) return { text: 'Hold the gun you want to upgrade' };
+      return next ? { text: `Upgrade ${gun.name} to x${next.damage} damage`, price: next.price } : { text: `${gun.name} is as good as it gets` };
     }
+    return { text: ware.label, price: ware.price };
   }
 
   tryBuy() {
     if (this.reviveTarget || this.repairTarget != null) return; // E is reviving/repairing
-    if (this.state !== 'playing' || !this.online || this.matchMode !== 'zombies' || this.downed) return;
-    if (this.activeBuySpot) this.net.send({ t: 'buy', spot: this.activeBuySpot.id, ammo: !!this.buyIsAmmo });
+    if (this.state !== 'playing' || !this.zombieMode || this.downed) return;
+    if (this.activeBuySpot && this.offer?.price) this.net.send({ t: 'buy', spot: this.activeBuySpot, ammo: !!this.offer.ammo });
+  }
+
+  // The server took the money: hand over what was bought.
+  bought({ kind, item, refill, level, hp, armor }) {
+    const { arsenal, hud } = this;
+    this.setVitals(hp, armor);
+    if (kind === 'gun' || kind === 'box') {
+      if (refill || arsenal.owned[item]) arsenal.refillWeapon(item);
+      else arsenal.give(item);
+    } else if (kind === 'forge') {
+      this.forged[item] = level;
+      arsenal.refillWeapon(item);
+      this.effects.pop(this.player.pos, 0xff8a1f);
+    } else if (kind === 'perk') {
+      this.perks.add(item);
+      hud.setPerks();
+      hud.setHealth(hp);
+    }
+    hud.refreshAmmo();
+    this.audio.play(refill ? 'magin' : kind === 'perk' || kind === 'forge' ? 'power' : 'buy');
+    const name = WEAPONS[item]?.name;
+    hud.centerMsg(refill ? `${name} ammo` : kind === 'perk' ? PERKS[item].label : kind === 'forge' ? `${name} x${FORGE[level - 1].damage}` : kind === 'armor' ? 'FULL ARMOR' : name, 1.5);
   }
 
   // ---------------- zoom ----------------
@@ -1037,17 +1200,19 @@ class Game {
   }
 
   // Extra damage from power-ups. Online the server decides; this is then only what gets shown.
-  boosted(dmg, foe) {
-    if (foe.type && this.boosts.insta) return Math.max(dmg, foe.hp);
+  boosted(dmg, foe, weapon = 'knife') {
+    if (foe.type) dmg *= forgeDamage(this.forged[weapon]);
+    if (foe.type && this.boosts.insta) return foe.type === 'titan' ? dmg * 3 : Math.max(dmg, foe.hp);
     return this.boosts.damage ? dmg * DAMAGE_MUL : dmg;
   }
 
   // A power-up takes effect. Online the server has already done its part.
   takePower(kind, dur = (PICKUPS[kind] ?? DROPS[kind]).dur) {
     const def = PICKUPS[kind] ?? DROPS[kind];
-    if (kind === 'health') this.hp = Math.min(100, this.hp + def.amount);
+    if (kind === 'health') this.hp = Math.min(this.maxHp, this.hp + def.amount);
     else if (kind === 'armor') this.armor = 100;
-    else if (kind === 'ammo' || kind === 'maxammo') this.arsenal.refillAll();
+    else if (kind === 'ammo') this.arsenal.addMags(DROP_MAGS, this.arsenal.def.melee ? null : this.arsenal.def.id);
+    else if (kind === 'maxammo') this.arsenal.refillAll();
     else if (dur) this.boosts[kind] = dur;
     if (kind === 'maxammo') this.refillNades();
     this.hud.setHealth(this.hp);
@@ -1068,7 +1233,7 @@ class Game {
     const ud = hit.object.userData, foe = ud.bot || ud.remote || ud.zombie;
     if (foe) {
       const hs = ud.part === 'head';
-      const dmg = this.boosted(bulletDamage(def, (ud.zombie ? ZOMBIE_PART_MULT : PLAYER_PART_MULT)[ud.part], hit.distance), foe);
+      const dmg = this.boosted(bulletDamage(def, (ud.zombie ? ZOMBIE_PART_MULT : PLAYER_PART_MULT)[ud.part], hit.distance), foe, def.id);
       this.audio.play(hs ? 'dink' : 'hit');
       this.showHit(foe, hit.point, dir, dmg, hs);
       if (ud.bot) {
@@ -1250,7 +1415,7 @@ class Game {
     const now = performance.now();
     const dt = clamp((now - this.last) / 1000, 0, 0.05);
     this.last = now;
-    this.world.updateMood(dt);
+    this.world.update(dt);
 
     if (this.state === 'menu' || this.state === 'end') {
       this.menuYaw += dt * 0.07;
@@ -1287,14 +1452,14 @@ class Game {
     }
 
     if (this.downed) {
-      this.downBleed -= dt;
+      this.downBleed = Math.max(0, this.downBleed - dt);
       this.input.jumpPressed = false;
-      this.hud.setDownedBleed(Math.max(0, this.downBleed), 32);
+      this.hud.setDownedBleed(this.downWind ? this.downTime - this.downBleed : this.downBleed, this.downTime);
     }
 
     for (const kind in this.boosts) if ((this.boosts[kind] -= dt) <= 0) delete this.boosts[kind];
 
-    this.player.update(dt, this.input, this.downed ? 80 : this.arsenal.moveSpeed() * (this.boosts.speed ? SPEED_MUL : 1));
+    this.player.update(dt, this.input, this.downed ? 80 : this.arsenal.moveSpeed() * (this.boosts.speed ? SPEED_MUL : 1) * (this.perks.has('legs') ? PERKS.legs.speed : 1));
     if (this.state === 'playing') {
       this.arsenal.update(dt, this.input);
     }
@@ -1309,6 +1474,7 @@ class Game {
     }
     this.effects.update(dt, this.camera.position);
     this.grenades.update(dt);
+    this.hazards.update(dt);
     this.loot.update(dt);
     this.pickups.update(dt);
 
@@ -1331,6 +1497,11 @@ class Game {
       this.player.yaw + this.player.punchYaw,
       roll
     );
+    if (this.shakeV > 0) {
+      const s = this.shakeV ** 2 * 0.05, w = (n) => Math.sin(this.time * n) * s;
+      this.camera.rotation.x += w(67); this.camera.rotation.y += w(53); this.camera.rotation.z += w(41);
+      this.shakeV = Math.max(0, this.shakeV - dt * 1.9);
+    }
 
     // audio listener
     this.audio.updateListener(eye, this.player.rightDir());

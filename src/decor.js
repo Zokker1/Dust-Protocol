@@ -1,17 +1,17 @@
-// Everything on the map that is only there to be looked at: trims, windows, awnings, lamps,
+// Everything in Dustette that is only there to be looked at: trims, windows, awnings, lamps,
 // signs, rubble, and the town beyond the walls. None of it collides or stops bullets, so it is
-// kept flat against the walls, small, or well above head height.
+// kept flat against the walls, small, or well above head height. The tools are shared by all maps.
 import * as THREE from 'three';
 import { Kit, limb, merge, paint } from './geo.js';
-import { LAMPS } from './surfaces.js';
 import { mulberry32 } from './utils.js';
 
 export const TILES = { plaster: 256, stone: 256, wood: 64, painted: 128, far: 256 };
 const PINE = 0xd9a67c, OAK = 0xfff2dc, DARKWOOD = 0xb0805c, IRON = 0x4a4e6e;
-const SUPPLY = 4, SITE_A = 5, SITE_B = 6, POSTER = 7, BRICKS = 8, CRACK = 10, GRAFFITI = 12; // cells of the stencil atlas (0-3 = arrows)
+export const SUPPLY = 4, SITE_A = 5, SITE_B = 6;
+const POSTER = 7, BRICKS = 8, CRACK = 10, GRAFFITI = 12; // cells of the stencil atlas (0-3 = arrows)
 
 // Local frame on a wall face. dir = the way the face looks: n(-z) s(+z) e(+x) w(-x).
-function onWall(k, dir, plane) {
+export function onWall(k, dir, plane) {
   const alongX = dir === 'n' || dir === 's', sign = dir === 's' || dir === 'e' ? 1 : -1;
   const at = (u, y, out) => (alongX ? [u, y, plane + sign * out] : [plane + sign * out, y, u]);
   return {
@@ -47,7 +47,7 @@ function plankDoor(w, u, width, height, color) {
   w.box('plain', 0xffd25a, u + width * 0.34, height * 0.46, [3, 8, 5]);
 }
 
-function awning(k, w, u, width, y, colors) {
+export function awning(k, w, u, width, y, colors) {
   const depth = 54, drop = 20, n = Math.round(width / 12);
   for (let i = 0; i < n; i++) {
     const uu = u - width / 2 + (i + 0.5) * width / n, pos = w.at(uu, y - drop / 2, depth / 2), tilt = Math.atan2(drop, depth);
@@ -59,7 +59,7 @@ function awning(k, w, u, width, y, colors) {
 }
 
 // A slack cable from a to b, hung with bulbs or pennants.
-function cable(k, a, b, sag, hang, rng) {
+export function cable(k, a, b, sag, hang, rng) {
   const p = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t - sag * 4 * t * (1 - t), a[2] + (b[2] - a[2]) * t];
   const len = Math.hypot(b[0] - a[0], b[2] - a[2]), n = Math.max(6, Math.round(len / 70));
   for (let i = 0; i < n; i++) k.add('plain', 0x1d1b19, limb(p(i / n), p((i + 1) / n), 0.6, 0.6, 5, false));
@@ -161,16 +161,16 @@ function rubble(k, walls, rng) {
   }
 }
 
-function stencilPlane(cell, size, pos, rot) {
+export function stencilPlane(cell, size, pos, rot) {
   const g = new THREE.PlaneGeometry(size, size), uv = g.attributes.uv;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, (cell % 4 + uv.getX(i)) / 4, 1 - ((cell >> 2) + 1 - uv.getY(i)) / 4);
   g.rotateX(rot[0]).rotateY(rot[1]).translate(...pos);
   return paint(g, 0xffffff);
 }
-const FACING = { s: 0, e: Math.PI / 2, n: Math.PI, w: -Math.PI / 2 };
+export const FACING = { s: 0, e: Math.PI / 2, n: Math.PI, w: -Math.PI / 2 };
 
-// walls: [{ x1, z1, x2, z2, h }] standing on the ground. crates: [{ x, y, z, s }].
-export function buildDecor(group, mats, walls, crates) {
+// walls: [{ x1, z1, x2, z2, h }] standing on the ground. crates: [{ x, y, z, s }]. def: the map.
+export function buildDecor({ group, mats, walls, crates, def }) {
   const k = new Kit(TILES), rng = mulberry32(2024), signs = [], taken = [];
   const face = (dir, plane) => onWall(k, dir, plane);
   const take = (dir, plane, u, half) => taken.push({ dir, plane, u, half });
@@ -234,7 +234,7 @@ export function buildDecor(group, mats, walls, crates) {
     for (const w of [face('e', -1050), face('w', -800)]) w.box('wood', OAK, z, 60, [12, 120, 7]);
     k.box('wood', OAK, [250, 7, 13], [-925, 124.4, z], { bev: 0 });
   }
-  for (const [x, y, z] of LAMPS) {
+  for (const [x, y, z] of def.lamps) {
     k.cyl('plain', IRON, 5, 3, [x, y + 9, z], { axis: 'y', r2: 2, seg: 10 }).cyl('plain', 0x1d1b19, 0.6, 12, [x, y + 12, z], { axis: 'y', seg: 5 });
     k.add('glow', 0xffffff, new THREE.SphereGeometry(4, 12, 8), [x, y + 5, z]);
   }

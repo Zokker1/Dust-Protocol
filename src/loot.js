@@ -57,7 +57,7 @@ export class LootManager {
       it.mesh.rotation.y += dt * 2.2;
       it.mesh.position.y = it.y + it.lift + Math.sin(this.t * 3 + id) * 2.5;
       it.asked -= dt;
-      if (canGrab && it.asked <= 0 && !(it.kind === 'health' && g.hp >= 100) &&
+      if (canGrab && it.asked <= 0 && !(it.kind === 'health' && g.hp >= g.maxHp) &&
           Math.hypot(p.x - it.x, p.z - it.z) < PICKUP_RADIUS && Math.abs(p.y - it.y) < 100) {
         it.asked = 0.5; // the server removes it and broadcasts loot_taken
         g.net.send({ t: 'loot_get', id });

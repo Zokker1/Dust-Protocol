@@ -81,6 +81,10 @@
   #scoreTop { background: var(--red); border-radius: 0 12px 12px 0; transform: skewX(6deg); }
   #timer { min-width: 104px; margin: -4px -4px 0; padding: 8px 12px 10px; text-align: center; font-size: 25px; line-height: 1.1; color: var(--ink); background: var(--paper); border: 3px solid var(--ink); border-radius: 12px; z-index: 1; }
 
+  #boss { position: fixed; left: 50%; top: 78px; transform: translateX(-50%); width: min(440px, 60vw); text-align: center; }
+  #boss .bar { width: 100%; height: 22px; --c: #ff4a6a; }
+  #boss b { display: block; position: relative; z-index: 1; margin-bottom: -9px; font-size: 21px; color: var(--yellow); text-shadow: var(--outline); }
+
   /* radar */
   #radarWrap { position: fixed; top: 14px; left: 14px; }
   #radar { display: block; border: 4px solid var(--ink); border-radius: 18px; }
@@ -107,6 +111,9 @@
   kbd { margin-left: 5px; padding: 0 5px; font: 900 11px/16px var(--comic); color: var(--ink); background: var(--paper); border-radius: 4px; text-shadow: none; }
   #pointsHud { position: fixed; left: 20px; bottom: 112px; font-size: 32px; color: var(--yellow); text-shadow: var(--outline); }
 
+  #perks { position: fixed; left: 20px; bottom: 154px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  #perks span { padding: 0 10px 2px; font-size: 13px; background: var(--c); border: 3px solid var(--ink); border-radius: 9px; text-shadow: var(--outline); transform: skewX(-6deg); }
+  #weaponLabel b { color: var(--yellow); }
   #powers { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; gap: 10px; }
   .power { min-width: 150px; padding: 3px 12px 7px; text-align: center; font-size: 14px; background: var(--c); border: 3px solid var(--ink); border-radius: 11px; text-shadow: var(--outline); transform: skewX(-6deg); }
   .power i { display: block; height: 6px; margin-top: 3px; background: #fff; border-radius: 3px; outline: 2px solid var(--ink); transform-origin: 0 50%; }
@@ -219,7 +226,7 @@
 
   #menu { justify-content: flex-start; align-items: stretch; }
   #menuInner {
-    position: relative; width: min(470px, 100vw); padding: 30px 62px 24px 5vw; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; justify-content: center;
+    position: relative; width: min(470px, 100vw); padding: 30px 62px 24px 5vw; overflow-y: auto; scrollbar-width: none; display: flex; flex-direction: column; justify-content: safe center;
     background: radial-gradient(circle, rgba(255, 255, 255, 0.4) 26%, transparent 29%) 0 0 / 14px 14px, linear-gradient(160deg, #ffb52e, #ff7a3a);
     clip-path: polygon(0 0, 100% 0, calc(100% - 44px) 100%, 0 100%);
   }
@@ -233,6 +240,15 @@
   #menuSub { margin: 20px 0 6px; font: 900 15px var(--comic); }
   #menuFoot { margin-top: 20px; font-size: 12.5px; font-weight: 600; line-height: 1.5; }
   #menu.zombie-theme #menuSub, #menu.zombie-theme #menuFoot { color: #fff; }
+  .pick { margin-top: 14px; font: 900 13px var(--comic); }
+  .pick-row { display: flex; margin-top: 4px; border: 3px solid var(--ink); border-radius: 11px; overflow: hidden; background: var(--ink); gap: 3px; }
+  .pick-row button { flex: 1; padding: 5px 4px 7px; border: 0; font: 900 14px var(--comic); color: var(--ink); background: var(--paper); cursor: pointer; }
+  .pick-row button:hover { background: #ffe9a8; }
+  .pick-row button[aria-pressed=true] { background: var(--yellow); }
+  .pick-row button:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px; }
+  .pick small { display: block; min-height: 17px; margin-top: 3px; font: 600 12.5px "Segoe UI", Roboto, sans-serif; }
+  #menu.zombie-theme .pick { color: #fff; }
+  #bestRound { margin-top: 2px; font: 900 15px var(--comic); color: var(--yellow); text-shadow: var(--outline); }
   .btn-pair { display: flex; gap: 12px; }
   .btn-pair .btn { font-size: 15px; padding: 7px 12px 9px; text-align: center; }
   #menu .zombie-only { display: none; }
@@ -266,7 +282,7 @@
   #endSub { font-size: 15px; font-weight: 700; margin: 0 0 12px; }
   #endBtns { display: flex; gap: 14px; margin-top: 10px; }
 
-  @media (max-height: 720px) {
+  @media (max-height: 820px) {
     #logo { font-size: 50px; } #logo b { font-size: 34px; } #zombieStamp { left: 88px; font-size: 21px; }
     #menuSub { margin: 12px 0 0; } #menuFoot { margin-top: 12px; }
     #menuInner { padding-top: 18px; padding-bottom: 14px; justify-content: flex-start; }
@@ -294,6 +310,8 @@
     <div class="score" id="scoreTop" data-label="TOP BOT">0</div>
   </div>
 
+  <div id="boss" class="hidden"><b id="bossName">TITAN</b><div class="bar"><i id="bossBar"></i></div></div>
+
   <div id="radarWrap">
     <canvas id="radar" width="200" height="200"></canvas>
     <div id="radarLabel">DUSTETTE</div>
@@ -310,12 +328,13 @@
   <div id="buyPrompt" class="hidden"></div>
   <div id="lockHint" class="hidden">Click to take control</div>
   <div id="downHud" class="hidden">
-    <h3>DOWN!</h3>
-    <p>Hang on &mdash; a teammate has to pick you up</p>
+    <h3 id="downTitle">DOWN!</h3>
+    <p id="downText"></p>
     <div class="meter"><i id="downBleed" style="background: var(--red)"></i></div>
     <div class="meter hidden" id="downReviveWrap"><i id="downRevive" style="background: var(--green)"></i></div>
   </div>
 
+  <div id="perks"></div>
   <div id="pointsHud" class="hidden">$0</div>
   <div id="vitals">
     <div class="vital" id="armVital">
@@ -376,6 +395,9 @@
     <button class="btn solo normal-mode" id="btnPlay">Solo vs Bots<small>Everyone is after you</small></button>
     <button class="btn online normal-mode" id="btnOnline">Play Online<small>Deathmatch with friends on this server</small></button>
     <button class="btn zombie-mode normal-mode" id="btnZombies">Zombie Co-op<small>Hold out together, round after round</small></button>
+    <div class="pick zombie-only" id="diffPick">DIFFICULTY<div class="pick-row" role="group" aria-label="Difficulty"></div><small></small></div>
+    <div class="pick" id="mapPick">MAP<div class="pick-row" role="group" aria-label="Map"></div><small></small></div>
+    <div class="zombie-only" id="bestRound"></div>
     <button class="btn zombie-mode zombie-only" id="btnZombieStart">Start Zombie Co-op</button>
     <button class="btn zombie-only" id="btnZombieBack">Back to Main Modes</button>
     <div class="btn-pair">

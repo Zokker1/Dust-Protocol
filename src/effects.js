@@ -253,6 +253,15 @@ export class Effects {
     this._burst(this.puffs, point, 5, { speed: 95, size: 2.7, life: 0.45, colors: color, grav: -420, lean: back });
   }
 
+  // Acid: what falls off a glob in flight, bubbles in a puddle, and the splash when it lands.
+  drip(pos, hex, rise = 0) {
+    this._burst(this.glows, pos, 1, { speed: 14, size: 3.2, life: 0.4, colors: hex ? [0xe0a0ff, 0xc86bff] : [0xd8ff7a, 0x9cf03a], grav: rise ? rise : -180, up: 0.5 });
+  }
+  splash(pos, hex) {
+    const at = pos.clone().setY(pos.y + 8);
+    this._burst(this.glows, at, 14, { speed: 190, size: 5, life: 0.5, colors: hex ? [0xe0a0ff, 0xc86bff] : [0xd8ff7a, 0x9cf03a], grav: -520, up: 0.9 });
+  }
+
   // Dust kicked up from the ground: hard landings and slides.
   dust(pos, count = 6) {
     const at = pos.clone().setY(pos.y + 3);

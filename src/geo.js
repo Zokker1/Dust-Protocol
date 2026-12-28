@@ -146,7 +146,7 @@ export function place(geo, pos = [0, 0, 0], rot = null) {
 // Collects shapes by moving part ("node") and material name; build() merges each pile.
 // tiles: units per texture repeat for each material; masonry keeps its courses level, while
 // everything else has the grain run along the longest side of each piece.
-const MASONRY = new Set(['plaster', 'stone']);
+const MASONRY = new Set(['plaster', 'stone', 'fence', 'siding', 'stripeRed', 'stripeTeal', 'stripeYellow']);
 export class Kit {
   constructor(tiles = {}) {
     this.tiles = tiles;

@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import { WEAPONS } from './weapons.js';
 import { POWER_COLOR } from './pickups.js';
 import { DROPS, PICKUPS } from './powerups.js';
+import { FORGE, PERKS } from './zombieRules.js';
+import { PERK_COLOR } from './props.js';
 
 const ICONS = {
   ak: '<rect x="2" y="9" width="8" height="5" transform="skewY(8)"/><rect x="8" y="9" width="32" height="5"/><rect x="40" y="10" width="17" height="2.6"/><rect x="44" y="6.5" width="1.6" height="4"/><polygon points="18,14 25,14 21,22 14,22"/><rect x="27" y="14" width="3.4" height="5"/>',
@@ -27,6 +29,17 @@ export function weaponIcon(id, cls = '') {
   return `<svg viewBox="0 0 64 24" class="wicon ${cls}">${ICONS[id] || ICONS.ak}</svg>`;
 }
 
+const ZOMBIE_TIPS = [
+  'Raised arms mean a blow is coming. Step back and it misses.',
+  'A ring on the ground is where the acid lands. Do not be there.',
+  'Lure a Titan into a wall while it charges: it is dazed for a moment.',
+  'Jump just before the Titan slams the ground.',
+  'Headshots do double damage and pay more.',
+  'Stay out of reach for a few seconds and your health comes back.',
+  'Repairing a barricade pays, and buys time.',
+  'Upgrade the gun you like at the forge. Later zombies are too tough for a plain one.',
+  'Keep moving. A corner is a grave.',
+];
 const DEATH_TIPS = [
   'Counter-strafe: tap the opposite key to stop instantly and shoot accurately.',
   'Aim at head height around corners — one less flick to make.',
@@ -70,8 +83,6 @@ export class HUD {
     this.powers = new Map(); // power-up -> its chip
     this.buildCrosshair();
     this.buildBuyMenu();
-    this.buildRadarBase();
-    game.world.onLayoutChange = () => this.buildRadarBase();
     this.lastTipIdx = -1;
     this.onlineMode = false;
   }
@@ -83,6 +94,24 @@ export class HUD {
     this.el('scoreYou').dataset.label = you;
     this.el('scoreTop').dataset.label = top;
     this.el('sbTitle').textContent = mode === 'zombies' ? 'ZOMBIE CO-OP' : mode === 'team' ? 'TEAM BATTLE' : on ? 'ONLINE DEATHMATCH' : 'SOLO VS BOTS';
+  }
+
+  setMap(map) {
+    this.el('radarLabel').textContent = map.name;
+    this.buildRadarBase();
+  }
+
+  // ---------- zombie co-op ----------
+  // Perks bought, as chips above the cash.
+  setPerks() {
+    this.el('perks').innerHTML = [...this.game.perks].map(id => `<span style="--c: ${css(PERK_COLOR[id])}">${PERKS[id].label}</span>`).join('');
+  }
+  // Health bar at the top while a Titan is alive. boss: { name, left: 0-1 } or null.
+  setBoss(boss) {
+    this.el('boss').classList.toggle('hidden', !boss);
+    if (!boss) return;
+    this.el('bossName').textContent = boss.name;
+    this.el('bossBar').style.transform = `scaleX(${clamp(boss.left, 0, 1).toFixed(3)})`;
   }
 
   // ---------- crosshair ----------
@@ -198,7 +227,7 @@ export class HUD {
     const n = this.el('hpNum');
     n.textContent = Math.max(0, Math.ceil(hp));
     n.closest('.vital').classList.toggle('low', hp <= 30);
-    this.el('hpBar').style.transform = `scaleX(${clamp(hp / 100, 0, 1)})`;
+    this.el('hpBar').style.transform = `scaleX(${clamp(hp / this.game.maxHp, 0, 1)})`;
     this.el('vignette').style.opacity = clamp((45 - hp) / 45, 0, 0.8);
   }
   setArmor(a) {
@@ -220,7 +249,7 @@ export class HUD {
       this.el('ammoReserve').textContent = '/ ' + ars.ammo.reserve;
       magEl.classList.toggle('low', ars.ammo.mag <= def.mag * 0.25);
     }
-    this.el('weaponLabel').innerHTML = `${weaponIcon(def.id)}<span>${def.name}</span>`;
+    this.el('weaponLabel').innerHTML = `${weaponIcon(def.id)}<span>${def.name}${this.game.forged[def.id] ? ` <b>x${FORGE[this.game.forged[def.id] - 1].damage}</b>` : ''}</span>`;
   }
 
   setTimer(t) { this.el('timer').textContent = typeof t === 'string' ? t : fmtTime(t); }
@@ -236,7 +265,12 @@ export class HUD {
     if (text) this.buyPromptEl.textContent = text;
   }
   setLockHint(show) { this.lockHintEl.classList.toggle('hidden', !show); }
-  showDowned() { this.downEl.classList.remove('hidden'); }
+  showDowned(wind) {
+    this.downEl.classList.remove('hidden');
+    this.el('downTitle').textContent = wind ? 'SECOND WIND!' : 'DOWN!';
+    this.el('downText').textContent = wind ? 'Hold on, you are getting back up' : 'Hang on \u2014 a teammate has to pick you up';
+    this.el('downBleed').style.background = wind ? 'var(--green)' : 'var(--red)';
+  }
   hideDowned() {
     this.downEl.classList.add('hidden');
     this.el('downReviveWrap').classList.add('hidden');
@@ -274,10 +308,12 @@ export class HUD {
     const k = 1024 / 3400;
     g.translate(512, 512);
     g.scale(k, k);
-    g.fillStyle = '#f2d7a0';
+    const { ground, wall, areas = [] } = w.map.radar;
+    g.fillStyle = ground;
     g.fillRect(-1600, -1200, 3200, 2400);
+    for (const [color, x1, z1, x2, z2] of areas) { g.fillStyle = color; g.fillRect(x1, z1, x2 - x1, z2 - z1); }
     // every wall first as an ink outline, then filled in
-    for (const [color, pad] of [['#2a1838', 9], ['#c98f5c', 0]]) {
+    for (const [color, pad] of [['#2a1838', 9], [wall, 0]]) {
       g.fillStyle = color;
       for (const r of w.radarRects) g.fillRect(r.x1 - pad, r.z1 - pad, r.x2 - r.x1 + pad * 2, r.z2 - r.z1 + pad * 2);
     }
@@ -321,19 +357,19 @@ export class HUD {
     ctx.font = '900 19px "Segoe UI Black", "Arial Black", Impact, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = '#2a1838'; ctx.fillStyle = '#ffd02e';
-    for (const [letter, wx, wz] of [['A', 925, -200], ['B', -925, -300]]) {
+    for (const [letter, wx, wz] of game.world.map.sites) {
       const [x, y] = proj(wx, wz);
       if (x > 8 && x < cv.width - 8 && y > 8 && y < cv.height - 8) { ctx.strokeText(letter, x, y); ctx.fillText(letter, x, y); }
     }
 
-    const drawBlip = (wx, wz, since, color) => {
+    const drawBlip = (wx, wz, since, color, r = 4.6) => {
       if (since > 2.2) return;
       const [x, y] = proj(wx, wz);
       if (x < 4 || x > cv.width - 4 || y < 4 || y > cv.height - 4) return;
       ctx.globalAlpha = clamp(1.3 - since / 2, 0, 1);
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x, y, 4.6, 0, 7);
+      ctx.arc(x, y, r, 0, 7);
       ctx.fill();
       ctx.lineWidth = 1.8;
       ctx.stroke();
@@ -365,8 +401,8 @@ export class HUD {
     if (game.matchMode === 'zombies') {
       for (const z of game.zombies.zombies.values()) {
         if (!z.alive || z.type === 'stalker') continue;
-        const col = z.type === 'brute' ? '#d14a2a' : z.type === 'bomber' ? '#ff7a10' : z.type === 'summoner' ? '#b060ff' : '#7bd64a';
-        drawBlip(z.pos.x, z.pos.z, 0, col);
+        const col = z.type === 'titan' ? '#ff2f5a' : z.type === 'brute' ? '#d14a2a' : z.type === 'bomber' ? '#ff7a10' : z.type === 'summoner' ? '#b060ff' : '#7bd64a';
+        drawBlip(z.pos.x, z.pos.z, 0, col, z.type === 'titan' ? 8 : 4.6);
       }
     }
 
@@ -489,10 +525,11 @@ export class HUD {
   // ---------- death / end ----------
   showDeath(killerName, weaponId) {
     this.el('deathBy').innerHTML = `KNOCKED OUT BY <b>${escapeHtml(killerName)}</b> ${weaponId ? weaponIcon(weaponId) : ''}`;
+    const tips = this.game.zombieMode ? ZOMBIE_TIPS : DEATH_TIPS;
     let idx;
-    do { idx = Math.floor(Math.random() * DEATH_TIPS.length); } while (idx === this.lastTipIdx);
+    do { idx = Math.floor(Math.random() * tips.length); } while (idx === this.lastTipIdx);
     this.lastTipIdx = idx;
-    this.el('deathTip').textContent = 'TIP: ' + DEATH_TIPS[idx];
+    this.el('deathTip').textContent = 'TIP: ' + tips[idx];
     this.el('death').classList.remove('hidden');
   }
   setDeathTimer(t) {

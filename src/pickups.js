@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { Kit, blob, paint } from './geo.js';
 import { toonMaterial } from './toon.js';
-import { PICKUPS, PICKUP_RADIUS, PICKUP_SPOTS } from './powerups.js';
+import { PICKUPS, PICKUP_RADIUS } from './powerups.js';
 
 const material = toonMaterial({ vertexColors: true, rim: 0.4, spec: 0.35, gloss: 24, fill: 1.35 });
 const ringMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
@@ -86,14 +86,21 @@ export class PickupManager {
     this.game = game;
     this.t = 0;
     this.on = false;
-    this.items = PICKUP_SPOTS.map((spot) => {
+    this.items = [];
+    this.setMap(game.world.map);
+  }
+
+  setMap(map) {
+    const { game } = this;
+    for (const it of this.items) game.scene.remove(it.group);
+    this.items = map.pickups.map((spot) => {
       const group = new THREE.Group(), token = powerToken(spot.kind);
       token.position.y = 30;
       const color = new THREE.Color(POWER_COLOR[spot.kind]);
       const ring = new THREE.Mesh(paint(new THREE.RingGeometry(17, 21, 32).rotateX(-Math.PI / 2).translate(0, 0.8, 0), color), ringMaterial);
       group.add(token, ring);
       group.position.set(spot.x, spot.y, spot.z);
-      group.visible = false;
+      group.visible = this.on;
       game.scene.add(group);
       return { spot, group, token, ready: true, backIn: 0, asked: 0 };
     });

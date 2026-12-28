@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { DROPS } from './powerups.js';
 import { ZOMBIE_STYLE } from './characters.js';
 import { GOO } from './effects.js';
+import { ROUND_MAGS } from './zombieRules.js';
 
 export class NetworkClient {
   constructor(game) {
@@ -24,7 +25,8 @@ export class NetworkClient {
     if (this.onStatus) this.onStatus(text);
   }
 
-  connect(name, mode = 'deathmatch') {
+  // options: the map and difficulty wanted; they count for whoever starts the match.
+  connect(name, mode = 'deathmatch', options = {}) {
     return new Promise((resolve, reject) => {
       this.mode = mode;
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -40,7 +42,7 @@ export class NetworkClient {
       this.ws.onopen = () => {
         this.connected = true;
         this.setStatus('Joining match…');
-        this.send({ t: 'join', name, mode });
+        this.send({ t: 'join', name, mode, ...options });
       };
 
       this.ws.onmessage = (ev) => {
@@ -69,6 +71,7 @@ export class NetworkClient {
     if (!data) return;
     this.selfState = data;
     if (!this.game.online) return;
+    if (this.mode === 'zombies' && data.alive) this.game.setVitals(data.hp, data.armor); // wounds close by themselves
     this.game.score = data.kills ?? this.game.score;
     this.game.deaths = data.deaths ?? this.game.deaths;
     if (data.points != null) { this.game.points = data.points; this.game.hud.setPoints(data.points); }
@@ -82,7 +85,7 @@ export class NetworkClient {
         this.id = msg.id;
         this.mode = msg.mode || 'deathmatch';
         this.joined = true;
-        g.world.setMapVariant(!!msg.mapVariant);
+        g.world.setMap(msg.map, msg.mapVariant);
         this.rememberSelf(msg.you);
         this.setStatus('Connected');
         for (const p of msg.players) g.remotes.add(p.id, p.name, p);
@@ -119,7 +122,7 @@ export class NetworkClient {
         break;
       case 'match_start':
         this.mode = msg.mode || this.mode;
-        g.world.setMapVariant(!!msg.mapVariant);
+        g.world.setMap(msg.map, msg.mapVariant);
         g.timeLeft = msg.timeLeft;
         this.rememberSelf(msg.players.find(p => p.id === this.id));
         if (g.online && this.selfState) g.applyServerPlayerState(this.selfState);
@@ -129,9 +132,10 @@ export class NetworkClient {
         if (this.mode === 'zombies') {
           g.zombies.syncAll(msg.zombies || []);
           g.zombieState = msg.zombieState || g.zombieState;
+          g.syncBarricades(msg.barricades || []);
           g.updateZombieHud();
         }
-        g.hud.centerMsg(this.mode === 'zombies' ? 'ZOMBIE CO-OP' : 'GO GO GO!', 2);
+        g.hud.centerMsg(this.mode === 'zombies' ? 'GET READY!' : 'GO GO GO!', 2);
         if (this.mode !== 'zombies') g.audio.play('go'); // the round has its own bell
         break;
       case 'match_end':
@@ -183,17 +187,15 @@ export class NetworkClient {
             g.hud.showDamageFrom(g.player.yaw - yawA);
           }
         }
-        g.hp = msg.hp;
-        g.armor = msg.armor;
-        g.hud.setHealth(g.hp);
-        g.hud.setArmor(g.armor);
+        g.setVitals(msg.hp, msg.armor);
         g.audio.play('hit');
+        if (msg.push && msg.fromPos) g.knockBack(new THREE.Vector3(...msg.fromPos), msg.push);
         break;
       case 'you_died':
         g.killPlayerRemote(msg.killerName, msg.weapon);
         break;
       case 'respawn':
-        g.respawnFromServer(msg.x, msg.y, msg.z);
+        g.respawnFromServer(msg);
         break;
       case 'player_respawn': {
         const r = g.remotes.get(msg.id);
@@ -211,7 +213,7 @@ export class NetworkClient {
         break;
       }
       case 'you_downed':
-        g.goDown(msg.bleedout, msg.by);
+        g.goDown(msg.bleedout, !!msg.wind);
         break;
       case 'player_down': {
         const r = g.remotes.get(msg.id);
@@ -228,15 +230,21 @@ export class NetworkClient {
         g.reviveProgById[msg.id] = msg.prog;
         if (msg.id === this.id) g.hud.setReviveSelf(msg.prog);
         break;
+      case 'loadout': // zombie co-op: guns, perks and money at the start
+        g.takeLoadout(msg);
+        break;
+      case 'nades':
+        g.nades = msg.nades;
+        g.hud.refreshNades();
+        break;
       case 'zombie_spawn':
-        g.zombies.add(msg.zombie);
+        g.zombies.add(msg.zombie, msg.rise);
+        if (msg.zombie.type === 'titan') { g.zombies.voice(msg.zombie.id, 'zombie_attack'); g.shake(0.5); }
         g.zombieState = msg.zombieState || g.zombieState;
         g.updateZombieHud();
         break;
       case 'zombie_hit':
         g.zombies.flash(msg.id, msg.hp);
-        g.zombieState = msg.zombieState || g.zombieState;
-        g.updateZombieHud();
         break;
       case 'zombie_kill': {
         const meKiller = msg.killerId === this.id;
@@ -247,26 +255,39 @@ export class NetworkClient {
         }
         if (meKiller) {
           g.score = msg.kills;
-          g.celebrateKill(msg.name, z?.pos);
+          g.celebrateKill(msg.name, z?.pos, msg.hs);
         }
         g.zombies.remove(msg.id);
-        if (!nuked) g.hud.addKill(msg.killerName, msg.weapon || 'fall', msg.name || 'Zombie', false, meKiller);
+        if (!nuked) g.hud.addKill(msg.killerName, msg.weapon || 'fall', msg.name || 'Zombie', msg.hs, meKiller);
         g.zombieState = msg.zombieState || g.zombieState;
         g.updateZombieHud();
         break;
       }
-      case 'zombie_attack':
-        g.zombies.flash(msg.id);
+      case 'zombie_attack': // the arms go up; the blow lands `windup` seconds later
+        g.zombies.get(msg.id)?.strike(msg.windup);
         g.zombies.voice(msg.id, 'zombie_attack');
         break;
+      case 'acid':
+        g.hazards.acid(msg.from, msg.to, msg.dur, msg.hex);
+        break;
+      case 'titan':
+        g.titanAct(msg);
+        break;
+      case 'shockwave': { // someone got back up on their own
+        const pos = new THREE.Vector3(...msg.pos);
+        g.hazards.wave(pos, msg.radius);
+        g.effects.dust(pos, 16);
+        g.audio.play('explosion', pos, 1.3);
+        break;
+      }
       case 'zombie_round_start':
         g.zombieState = msg.zombieState || g.zombieState;
         g.remotes.syncAll((msg.players || []).filter(p => p.id !== this.id));
         g.updateZombieHud();
         g.hud.centerMsg(`ROUND ${g.zombieState.round}`, 2);
+        if (msg.title) g.hud.banner(msg.title);
         g.audio.play('zombie_round');
-        g.arsenal.refillAll();
-        g.refillNades();
+        g.arsenal.addMags(ROUND_MAGS);
         g.hud.refreshAmmo();
         g.syncBarricades(msg.barricades || []);
         break;
@@ -280,23 +301,13 @@ export class NetworkClient {
       case 'buy_ok':
         g.points = msg.points;
         g.hud.setPoints(g.points);
-        if (msg.ammoOnly) {
-          g.arsenal.refillWeapon(msg.item);
-          g.hud.refreshAmmo();
-          g.audio.play('magin');
-          g.hud.centerMsg(`${msg.label || 'Ammo'} refilled`, 1.2);
-        } else {
-          if (msg.item === 'armor') { g.armor = 100; g.hud.setArmor(100); }
-          else { g.arsenal.give(msg.item); g.hud.refreshAmmo(); }
-          g.audio.play('buy');
-          g.hud.centerMsg(`Bought ${msg.label || msg.item}`, 1.4);
-        }
+        g.bought(msg);
         break;
       case 'buy_fail':
         g.points = msg.points;
         g.hud.setPoints(g.points);
         g.audio.play('click');
-        g.hud.centerMsg('Not enough points', 1.2);
+        g.hud.centerMsg('Not enough cash', 1.2);
         break;
       case 'loot_spawn':
         g.loot.add(msg.loot);
@@ -306,8 +317,7 @@ export class NetworkClient {
         break;
       case 'power': // something was picked up, by you or for the whole squad
         g.takePower(msg.kind, msg.dur);
-        if (msg.hp != null) { g.hp = msg.hp; g.hud.setHealth(g.hp); }
-        if (msg.armor != null) { g.armor = msg.armor; g.hud.setArmor(g.armor); }
+        g.setVitals(msg.hp ?? g.hp, msg.armor ?? g.armor);
         if (DROPS[msg.kind]?.squad) g.hud.banner(DROPS[msg.kind].label);
         if (msg.kind === 'nuke') { g.effects.explosion(g.player.pos.clone().addScaledVector(g.player.lookDir().setY(0), 320), 2); g.audio.play('explosion'); }
         break;

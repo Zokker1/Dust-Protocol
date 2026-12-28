@@ -8,28 +8,34 @@ import { toonMaterial } from './toon.js';
 const X0 = -1632, Z0 = -1232, SPAN_X = 3264, SPAN_Z = 2464; // the ground slab
 const AO_TEXEL = 4; // units
 
-// Roofed areas: [x1, z1, x2, z2], how far daylight reaches in from each of those four sides, top.
-const ROOFED = [
-  { rect: [-1050, -650, -800, 650], reach: [0, 260, 0, 260], top: 128 },
-  { rect: [-800, 220, -450, 340], reach: [0, 0, 260, 0], top: 128 },
-  { rect: [-336, 624, 336, 1036], reach: [60, 60, 60, 60], top: 184 },
-];
-export const LAMPS = [
-  [-925, 114, -430], [-925, 114, 20], [-925, 114, 470], [-625, 114, 280],
-  [-190, 172, 715], [-190, 172, 940], [215, 172, 715],
-];
+const MAX_ROOFS = 4, MAX_LAMPS = 12; // per map; the shader's lists are this long
 
 const uniforms = {
   uNoise: { value: null },
   uGroundShade: { value: null },
-  uRoofRect: { value: ROOFED.map(r => new THREE.Vector4(...r.rect)) },
-  uRoofReach: { value: ROOFED.map(r => new THREE.Vector4(...r.reach)) },
-  uRoofTop: { value: ROOFED.map(r => r.top) },
-  uLamps: { value: LAMPS.map(l => new THREE.Vector3(...l)) },
-  uLampColor: { value: new THREE.Color(1, 0.62, 0.28) },
+  uRoofs: { value: 0 },
+  uRoofRect: { value: Array.from({ length: MAX_ROOFS }, () => new THREE.Vector4()) },
+  uRoofReach: { value: Array.from({ length: MAX_ROOFS }, () => new THREE.Vector4()) },
+  uRoofTop: { value: new Array(MAX_ROOFS).fill(0) },
+  uLampCount: { value: 0 },
+  uLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector3()) },
+  uLampColor: { value: new THREE.Color() },
   uLampPower: { value: 1 },
 };
 export const setLampPower = (p) => { uniforms.uLampPower.value = p; };
+
+// The roofs and lamps of the map that is on.
+export function setRoofs({ roofed, lamps, lampColor }) {
+  uniforms.uRoofs.value = roofed.length;
+  roofed.forEach((r, i) => {
+    uniforms.uRoofRect.value[i].set(...r.rect);
+    uniforms.uRoofReach.value[i].set(...r.reach);
+    uniforms.uRoofTop.value[i] = r.top;
+  });
+  uniforms.uLampCount.value = lamps.length;
+  lamps.forEach((l, i) => uniforms.uLamps.value[i].set(...l));
+  uniforms.uLampColor.value.setRGB(...lampColor);
+}
 
 function weather(shader) {
   Object.assign(shader.uniforms, uniforms);
@@ -43,9 +49,10 @@ function weather(shader) {
       varying vec3 vWPos;
       varying vec3 vWNor;
       uniform sampler2D uNoise, uGroundShade;
-      uniform vec4 uRoofRect[${ROOFED.length}], uRoofReach[${ROOFED.length}];
-      uniform float uRoofTop[${ROOFED.length}];
-      uniform vec3 uLamps[${LAMPS.length}], uLampColor;
+      uniform int uRoofs, uLampCount;
+      uniform vec4 uRoofRect[${MAX_ROOFS}], uRoofReach[${MAX_ROOFS}];
+      uniform float uRoofTop[${MAX_ROOFS}];
+      uniform vec3 uLamps[${MAX_LAMPS}], uLampColor;
       uniform float uLampPower;`)
     .replace('#include <map_fragment>', `#include <map_fragment>
       vec3 wn = normalize(vWNor);
@@ -67,7 +74,8 @@ function weather(shader) {
       diffuseColor.rgb *= mix(vec3(0.62, 0.42, 0.52), vec3(1.0), groundShade);`)
     .replace('#include <aomap_fragment>', `#include <aomap_fragment>
       float roofed = 0.0;
-      for (int i = 0; i < ${ROOFED.length}; i++) {
+      for (int i = 0; i < ${MAX_ROOFS}; i++) {
+        if (i >= uRoofs) break;
         if (vWPos.y > uRoofTop[i] + 0.5) continue;
         vec4 inside = vec4(vWPos.xz - uRoofRect[i].xy, uRoofRect[i].zw - vWPos.xz) + 3.0;
         vec4 d = clamp(inside / max(uRoofReach[i], vec4(0.1)), 0.0, 1.0);
@@ -80,7 +88,8 @@ function weather(shader) {
       reflectedLight.indirectDiffuse *= (1.0 - 0.6 * roofed) * (1.0 - 0.17 * hatch);
       if (roofed > 0.0) {
         float lamp = 0.0;
-        for (int i = 0; i < ${LAMPS.length}; i++) {
+        for (int i = 0; i < ${MAX_LAMPS}; i++) {
+          if (i >= uLampCount) break;
           vec3 toLamp = uLamps[i] - vWPos;
           float d2 = dot(toLamp, toLamp);
           lamp += (0.35 + 0.65 * max(dot(wn, toLamp / sqrt(d2)), 0.0)) * 5200.0 / (d2 + 1800.0);
@@ -91,9 +100,12 @@ function weather(shader) {
       }`);
 }
 
+// A material for something that belongs to the map.
+export const worldMaterial = (map, opts = {}) => toonMaterial({ map, hook: weather, key: 'world', ...opts });
+
 export function makeWorldMaterials(tex) {
   uniforms.uNoise.value = tex.noise;
-  const make = (map, opts = {}) => toonMaterial({ map, hook: weather, key: 'world', ...opts });
+  const make = worldMaterial;
   return {
     plaster: make(tex.plaster),
     stone: make(tex.stone),
