@@ -158,6 +158,16 @@
   #buyPrompt { top: calc(50% + 92px); }
   #buyPrompt.poor { background: #ffb3a8; }
   #lockHint { top: calc(50% + 136px); background: var(--yellow); }
+  #coach { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: min(500px, calc(100vw - 480px)); padding: 7px 18px 9px 8px;
+    font: 600 15px/1.35 "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--paper); border: 3px solid var(--ink); border-radius: 13px; box-shadow: 4px 5px 0 var(--ink); animation: coach-in 0.28s cubic-bezier(0.3, 1.5, 0.6, 1); }
+  #coach.hidden { display: none; }
+  #coach i { flex: none; padding: 2px 9px 4px; font: 900 15px var(--comic); background: var(--yellow); border: 3px solid var(--ink); border-radius: 9px; transform: rotate(-5deg); }
+  #coach b { font-weight: 800; }
+  #coach kbd { margin: 0 1px; color: #fff; background: var(--ink); }
+  #coach.done { background: #a6e26a; }
+  #coach.done i { font-size: 0; background: #fff; }
+  #coach.done i::after { content: "\2713"; font-size: 17px; }
+  @keyframes coach-in { from { opacity: 0; transform: translateX(-50%) translateY(26px) scale(0.9); } }
   #downHud { position: fixed; left: 50%; top: 34%; transform: translateX(-50%); width: 340px; text-align: center; }
   #downHud h3 { font-size: 40px; color: var(--red); text-shadow: var(--outline-big); }
   #downHud p { font-size: 14px; margin: 8px 0; text-shadow: var(--outline); }
@@ -289,7 +299,7 @@
     .btn { margin-top: 9px; padding: 6px 16px 8px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .vital.low svg, .power.ending { animation: none; }
+    .vital.low svg, .power.ending, #coach { animation: none; }
   }
 </style>
 <script type="importmap">
@@ -327,6 +337,7 @@
   <div id="powerNote" class="flash"></div>
   <div id="buyPrompt" class="hidden"></div>
   <div id="lockHint" class="hidden">Click to take control</div>
+  <div id="coach" class="hidden" role="status"></div>
   <div id="downHud" class="hidden">
     <h3 id="downTitle">DOWN!</h3>
     <p id="downText"></p>
@@ -415,7 +426,7 @@
       <div><b>G / H</b><span>frag grenade / molotov</span></div>
       <div><b>B</b><span>pick weapons</span></div>
       <div><b>1 / 2 / 3 / Q</b><span>rifle / pistol / knife / last one</span></div>
-      <div><b>E</b><span>co-op: buy, revive, repair</span></div>
+      <div><b>E</b><span>co-op: buy, upgrade, revive, repair</span></div>
       <div><b>F &middot; TAB &middot; ESC</b><span>inspect &middot; scores &middot; pause</span></div>
     </div>
     <div id="menuFoot"></div>
@@ -466,6 +477,7 @@
     <div class="set-row"><span>Crosshair gap</span><input type="range" id="xhGap" min="0" max="14" step="1"></div>
     <div class="set-row"><span>Crosshair thickness</span><input type="range" id="xhThick" min="1" max="4" step="0.5"></div>
     <div class="set-row"><span>Center dot</span><input type="checkbox" id="xhDot"></div>
+    <div class="set-row"><label for="tipsOn">Tips in Zombie Co-op</label><input type="checkbox" id="tipsOn"></div>
     <button class="btn primary" id="btnSettingsBack">Back</button>
   </div>
 </div>

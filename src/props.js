@@ -36,22 +36,24 @@ export function barricadeMesh(w, d, height, mats) {
 }
 
 // ---------------- buy stations ----------------
-const KIND_COLOR = { gun: 0xffc83a, armor: 0x3aa0ff, box: 0xb060ff, forge: 0xff7a2a };
+export const KIND_COLOR = { gun: 0xffc83a, armor: 0x3aa0ff, box: 0xb060ff, forge: 0xff7a2a };
 export const PERK_COLOR = { vigor: 0xff4d6a, hands: 0xffb02a, legs: 0x34d8c0, wind: 0x7cc4ff };
 
-// A soda bottle with a sign on its label: heart, arrows, bolt or wings.
+// What is drawn on the bottle and on the radar: heart, arrows, bolt or wings. y points up.
+export const PERK_SIGN = {
+  vigor: [[0, -4], [-4, 0], [-4, 2.4], [-2, 3.6], [0, 2], [2, 3.6], [4, 2.4], [4, 0]],
+  hands: [[-4, 0], [0, 4], [0, 1.6], [4, 1.6], [4, -1.6], [0, -1.6], [0, -4]],
+  legs: [[1, 4.6], [-3.4, -0.6], [-0.6, -0.6], [-1.6, -4.6], [3.2, 0.8], [0.5, 0.8]],
+  wind: [[0, 4.6], [-4, 0.4], [-1.6, 0.4], [-1.6, -4], [1.6, -4], [1.6, 0.4], [4, 0.4]],
+};
+
+// A soda bottle with that sign on its label.
 function sodaGeometry(perk) {
   const k = new Kit(), c = PERK_COLOR[perk], WHITE = 0xfffaf0;
   const profile = [[0, -15], [7, -15], [7.6, -14], [7.6, 1], [6.4, 5], [3, 9.4], [2.7, 14], [3.2, 14.4], [3.2, 15.6], [0, 15.6]];
   k.add('m', c, new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), 20));
   k.cyl('m', 0xffd02e, 3.7, 2.4, [0, 16.6, 0], { axis: 'y', seg: 14 }).cyl('m', WHITE, 7.9, 11, [0, -6.5, 0], { axis: 'y', seg: 20 });
-  const sign = {
-    vigor: [[0, -4], [-4, 0], [-4, 2.4], [-2, 3.6], [0, 2], [2, 3.6], [4, 2.4], [4, 0]],
-    hands: [[-4, 0], [0, 4], [0, 1.6], [4, 1.6], [4, -1.6], [0, -1.6], [0, -4]],
-    legs: [[1, 4.6], [-3.4, -0.6], [-0.6, -0.6], [-1.6, -4.6], [3.2, 0.8], [0.5, 0.8]],
-    wind: [[0, 4.6], [-4, 0.4], [-1.6, 0.4], [-1.6, -4], [1.6, -4], [1.6, 0.4], [4, 0.4]],
-  }[perk];
-  const shape = new THREE.Shape(sign.map(([x, y]) => new THREE.Vector2(x, y)));
+  const shape = new THREE.Shape(PERK_SIGN[perk].map(([x, y]) => new THREE.Vector2(x, y)));
   for (const turn of [0, Math.PI]) k.add('m', c, new THREE.ExtrudeGeometry(shape, { depth: 1.2, bevelEnabled: false }).translate(0, -6.5, 7.4).rotateY(turn));
   return k.build().base.m;
 }

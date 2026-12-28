@@ -17,7 +17,11 @@ const SFX = {
   nade_throw: [2, 0.13, 0.05], nade_bounce: [3, 0.18, 0.08],
   power: [2, 0.28, 0], streak: [2, 0.22, 0], buy: [2, 0.2, 0], go: [2, 0.25, 0], win: [2, 0.45, 0], lose: [2, 0.42, 0],
   zombie_groan: [4, 0.24, 0.1], zombie_attack: [3, 0.36, 0.08], zombie_round: [2, 0.45, 0],
+  titan_roar: [3, 0.95, 0.03], titan_windup: [3, 0.6, 0.04], titan_charge: [3, 0.7, 0.03], titan_slam: [3, 1.6, 0.04], titan_crash: [3, 1.2, 0.04],
+  acid_spit: [3, 0.34, 0.07], acid_splash: [3, 0.42, 0.08],
 };
+// Played instead of a recording that is missing and has no synthesized version either.
+const STAND_IN = { titan_slam: 'explosion', titan_crash: 'explosion', acid_splash: 'poof' };
 
 export class AudioSys {
   constructor() {
@@ -191,6 +195,7 @@ export class AudioSys {
   // `rate` changes the pitch of a recording: below 1 is deeper and slower.
   play(name, pos = null, rate = 1) {
     if (!this.ctx || this._sample(name, pos, rate)) return;
+    if (STAND_IN[name]) { this.play(STAND_IN[name], pos, rate); return; }
     const b = (g = 1) => this._bus(pos, g);
     switch (name) {
       case 'shot_ak': {

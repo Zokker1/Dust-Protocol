@@ -41,10 +41,13 @@ In Zombie Co-op:
   or a Titan's fist, is about to land.
 - Knock-outs earn cash. Buy guns, armor and ammo, **perks** (more health, faster reloads, faster feet, a second chance)
   and **forge** upgrades that multiply a gun's damage. `E` buys, revives and repairs barricades.
+- The radar shows the shops: in colour when you can afford what they sell, grey when you cannot. The forge, and perks
+  within your means, stay at its edge when they are farther away. A door drawn in red needs repair.
 - Every fifth round brings a **Titan**. Jump over its slam, or lure it into a wall while it charges.
 - Your health comes back when you stay out of reach for a few seconds.
 - Zombies drop ammo and first aid, and now and then insta-kill, double points, max ammo, or a bomb
   that clears the field.
+- Short tips come up in your first games, each when it matters. Turn them off, or on again from the start, in Settings.
 - Whoever starts the match picks the map and the difficulty. The menu remembers your best round on each.
 
 ## Project layout
@@ -58,7 +61,8 @@ In Zombie Co-op:
     `geo.js` (modelling helpers). Everything is generated in code; there are no image or model files.
   - the drawn look: `toon.js` (stepped light, ink outlines), `effects.js` (smoke, stars, words in the air)
   - Zombie Co-op: `zombieRules.js` (all the numbers: zombies, rounds, difficulty, prices; shared with the server),
-    `zombies.js` (how zombies look and move), `hazards.js` (acid, slams and their warnings)
+    `zombies.js` (how zombies look and move), `hazards.js` (acid, slams and their warnings),
+    `coach.js` (the tips for the first games)
   - power-ups: `powerups.js` (rules, shared with the server), `pickups.js` (how they look and work in the game)
 - `server.mjs`: multiplayer simulation and public game asset server
 - `zombie-game.mjs`: Zombie Co-op on the server: rounds, zombie behaviour, buying, reviving

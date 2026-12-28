@@ -6,8 +6,8 @@ import * as THREE from 'three';
 import { WEAPONS } from './weapons.js';
 import { POWER_COLOR } from './pickups.js';
 import { DROPS, PICKUPS } from './powerups.js';
-import { FORGE, PERKS } from './zombieRules.js';
-import { PERK_COLOR } from './props.js';
+import { FORGE, PERKS, SHOP, SHOP_Y_TOLERANCE } from './zombieRules.js';
+import { KIND_COLOR, PERK_COLOR, PERK_SIGN } from './props.js';
 
 const ICONS = {
   ak: '<rect x="2" y="9" width="8" height="5" transform="skewY(8)"/><rect x="8" y="9" width="32" height="5"/><rect x="40" y="10" width="17" height="2.6"/><rect x="44" y="6.5" width="1.6" height="4"/><polygon points="18,14 25,14 21,22 14,22"/><rect x="27" y="14" width="3.4" height="5"/>',
@@ -58,6 +58,17 @@ const DEATH_TIPS = [
 const MAX_NUMBERS = 14, NUMBER_LIFE = 0.8;
 const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
 
+// Shops on the radar: a sign each, about 10 px across around the middle.
+const RADAR_SCALE = 0.13;                 // world units -> radar px
+const SIGN = 14, SIGN_GAP = 17 / RADAR_SCALE; // side of a sign in px, and how far apart they are kept in the world
+const SHOP_SIGNS = {
+  gun: new Path2D('M-5-3h10v3h-4.4l-1 3.6h-3l1-3.6h-2.6z'),
+  armor: new Path2D('M0-4.6l4.2 1.5v2.7c0 2.7-1.8 4.3-4.2 5.4-2.4-1.1-4.2-2.7-4.2-5.4v-2.7z'),
+  box: new Path2D('M-3-1.7c0-1.8 1.3-3 3.1-3s3.1 1.1 3.1 2.8c0 2-2.1 2.2-2.1 3.8h-2.2c0-2.4 2-2.6 2-3.8 0-.5-.3-.8-.8-.8s-.9.3-.9 1zM-1.2 3h2.4v2.2h-2.4z'),
+  forge: new Path2D('M-5.4-3.4h10.4v2.8h-3v2.2h2v2.4h-7v-2.4h2v-2.2c-2.4 0-4.4-1-4.4-2.8z'),
+  ...Object.fromEntries(Object.entries(PERK_SIGN).map(([id, pts]) => [id, new Path2D(`M${pts.map(([x, y]) => `${x} ${-y}`).join('L')}z`)])),
+};
+
 export class HUD {
   constructor(game) {
     this.game = game;
@@ -98,6 +109,13 @@ export class HUD {
 
   setMap(map) {
     this.el('radarLabel').textContent = map.name;
+    // Shops close together are drawn a little apart, or their signs would cover each other.
+    const at = this.radarShops = map.shops.map(([id, x, y, z]) => ({ id, kind: SHOP[id].kind, x, y, z }));
+    for (let n = 0; n < 40; n++) for (const a of at) for (const b of at) {
+      const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz) || 1, push = (SIGN_GAP - d) / 2;
+      if (a === b || push <= 0) continue;
+      a.x -= dx / d * push; a.z -= dz / d * push; b.x += dx / d * push; b.z += dz / d * push;
+    }
     this.buildRadarBase();
   }
 
@@ -327,7 +345,7 @@ export class HUD {
     const ctx = cv.getContext('2d');
     const C = cv.width / 2;
     const p = game.player;
-    const s = 0.13; // world units -> radar px
+    const s = RADAR_SCALE;
     const theta = -Math.PI / 2 - Math.atan2(-Math.cos(p.yaw), -Math.sin(p.yaw));
 
     ctx.clearRect(0, 0, cv.width, cv.height);
@@ -376,6 +394,8 @@ export class HUD {
       ctx.globalAlpha = 1;
     };
 
+    if (game.zombieMode) { this.drawBarricades(ctx, proj); this.drawShops(ctx, proj, cv.width); }
+
     // power-ups that are there to be taken
     if (game.pickups.on) for (const it of game.pickups.items) if (it.ready) {
       const [x, y] = proj(it.spot.x, it.spot.z);
@@ -423,6 +443,49 @@ export class HUD {
     ctx.closePath();
     ctx.lineWidth = 4; ctx.stroke();
     ctx.fill();
+    ctx.restore();
+  }
+
+  // The doors of the base: brown while the barricade holds, red when it needs repair.
+  drawBarricades(ctx, proj) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const b of this.game.barricades.values()) {
+      const dx = b.alongX ? b.half : 0, dz = b.alongX ? 0 : b.half, p = proj(b.cx - dx, b.cz - dz), q = proj(b.cx + dx, b.cz + dz);
+      for (const [color, w] of [['#2a1838', 7], [b.hp < b.max * 0.5 ? '#ff4a3a' : '#e0a050', 3.6]]) {
+        ctx.strokeStyle = color; ctx.lineWidth = w;
+        ctx.beginPath(); ctx.moveTo(...p); ctx.lineTo(...q); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Shops: in colour if you can afford what they sell, grey if not. The forge, and the perks within
+  // your means, stay at the edge of the radar when they are farther away. A pointed sign is upstairs
+  // or downstairs.
+  drawShops(ctx, proj, size) {
+    const { game } = this, half = SIGN / 2, edge = half + 4;
+    const list = this.radarShops.filter(s => s.kind !== 'perk' || !game.perks.has(s.id)).map(s => ({ ...s, can: game.canAfford(s.id) }));
+    ctx.save();
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#2a1838';
+    for (const s of list.sort((a, b) => a.can - b.can)) {
+      let [x, y] = proj(s.x, s.z);
+      const out = x < edge || x > size - edge || y < edge || y > size - edge;
+      if (out) {
+        if (s.kind !== 'forge' && !(s.kind === 'perk' && s.can)) continue;
+        x = clamp(x, edge, size - edge); y = clamp(y, edge, size - edge);
+      }
+      const dy = s.y - game.player.pos.y, k = game.coach.pointsAt(s.kind) && s.can ? 1.1 + 0.14 * Math.sin(game.time * 9) : 1;
+      ctx.setTransform(k, 0, 0, k, x, y);
+      ctx.beginPath();
+      ctx.roundRect(-half, -half, SIGN, SIGN, 4);
+      if (Math.abs(dy) > SHOP_Y_TOLERANCE) { const t = dy > 0 ? -1 : 1; ctx.moveTo(-4.5, t * (half - 0.5)); ctx.lineTo(0, t * (half + 4.5)); ctx.lineTo(4.5, t * (half - 0.5)); }
+      ctx.lineWidth = 3.4; ctx.stroke();
+      ctx.fillStyle = s.can ? css(PERK_COLOR[s.id] ?? KIND_COLOR[s.kind]) : '#8d8299'; ctx.fill();
+      ctx.fillStyle = s.can ? (s.kind === 'gun' ? '#2a1838' : '#fff') : '#d6cde0';
+      ctx.fill(SHOP_SIGNS[s.id] ?? SHOP_SIGNS[s.kind]);
+    }
     ctx.restore();
   }
 

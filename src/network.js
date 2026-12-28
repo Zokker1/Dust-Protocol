@@ -239,7 +239,7 @@ export class NetworkClient {
         break;
       case 'zombie_spawn':
         g.zombies.add(msg.zombie, msg.rise);
-        if (msg.zombie.type === 'titan') { g.zombies.voice(msg.zombie.id, 'zombie_attack'); g.shake(0.5); }
+        if (msg.zombie.type === 'titan') { g.zombies.voice(msg.zombie.id, 'titan_roar'); g.shake(0.5); }
         g.zombieState = msg.zombieState || g.zombieState;
         g.updateZombieHud();
         break;
@@ -251,7 +251,7 @@ export class NetworkClient {
         const z = g.zombies.get(msg.id), nuked = msg.weapon === 'nuke';
         if (z) {
           g.effects.poof(z.pos, GOO, ZOMBIE_STYLE[z.type]?.scale ?? 1);
-          if (!nuked) g.audio.play('poof', z.pos);
+          if (!nuked) g.audio.play(z.type === 'titan' ? 'titan_crash' : 'poof', z.pos);
         }
         if (meKiller) {
           g.score = msg.kills;
@@ -266,6 +266,7 @@ export class NetworkClient {
       case 'zombie_attack': // the arms go up; the blow lands `windup` seconds later
         g.zombies.get(msg.id)?.strike(msg.windup);
         g.zombies.voice(msg.id, 'zombie_attack');
+        if (msg.targetId === this.id && msg.kind === 'claws') g.coach.cue('dodge');
         break;
       case 'acid':
         g.hazards.acid(msg.from, msg.to, msg.dur, msg.hex);

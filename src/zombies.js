@@ -159,7 +159,7 @@ export class ZombieManager {
 
   voice(id, name) {
     const z = this.zombies.get(id);
-    if (z) this.game.audio.play(name, z.pos, VOICE[z.type] ?? 1);
+    if (z) this.game.audio.play(name, z.pos, name.startsWith('titan_') ? 1 : VOICE[z.type] ?? 1);
   }
 
   // The Titans of this round: their names and how much health they have left together.

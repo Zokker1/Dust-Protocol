@@ -52,6 +52,8 @@ export class Hazards {
     const ground = b.clone().setY(b.y + 1.2), arc = 50 + a.distanceTo(b) * 0.16;
     const blob = this._mesh(ball, GOO_MAT[kind], a), mark = this._mesh(ring, GOO_MAT[kind], ground), fill = this._mesh(disc, WARN[kind], ground);
     mark.scale.setScalar(ACID.radius);
+    g.audio.play('acid_spit', a, hex ? 0.75 : 1);
+    if (b.distanceTo(g.player.pos) < 260) g.coach.cue('acid');
     let drip = 0;
     this._run(dur, [blob, mark, fill], (k, dt) => {
       blob.position.lerpVectors(a, b, k);
@@ -62,7 +64,7 @@ export class Hazards {
       if ((drip -= dt) <= 0) { drip = 0.05; g.effects.drip(blob.position, hex); }
     }, () => {
       g.effects.splash(b, hex);
-      g.audio.play('poof', b, 1.3);
+      g.audio.play('acid_splash', b, hex ? 0.8 : 1);
       const pool = this._mesh(puddle, GOO_MAT[kind], ground);
       pool.rotation.y = Math.random() * 6.28;
       let bubble = 0;
