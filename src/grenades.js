@@ -46,6 +46,19 @@ export class GrenadeManager {
     return true;
   }
 
+  // A shell from the Thumper. It goes off on the first thing in its way.
+  launch(from, dir) {
+    const mesh = new THREE.Mesh(this.geos.frag, gunMaterials().held);
+    mesh.scale.setScalar(0.8);
+    mesh.position.copy(from);
+    this.game.scene.add(mesh);
+    this.projectiles.push({ kind: 'shell', mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(1750).add(new THREE.Vector3(0, 70, 0)), t: 0, fuse: 3 });
+  }
+  _touches(pr) {
+    for (const z of this.game.zombies.zombies.values()) if (z.alive && Math.hypot(z.pos.x - pr.pos.x, z.pos.z - pr.pos.z) < 30 * z.scale && pr.pos.y > z.pos.y - 5 && pr.pos.y < z.pos.y + 82 * z.scale) return true;
+    return false;
+  }
+
   update(dt) {
     const g = this.game;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -63,7 +76,7 @@ export class GrenadeManager {
           pr.pos.x += dx * Math.max(0, hit.t - 4);
           pr.pos.y += dy * Math.max(0, hit.t - 4);
           pr.pos.z += dz * Math.max(0, hit.t - 4);
-          if (pr.kind === 'molotov') { this.detonate(pr); g.scene.remove(pr.mesh); this.projectiles.splice(i, 1); continue; }
+          if (pr.kind !== 'frag') { this.detonate(pr); g.scene.remove(pr.mesh); this.projectiles.splice(i, 1); continue; }
           const n = new THREE.Vector3(hit.nx, hit.ny, hit.nz);
           const vn = pr.vel.dot(n);
           pr.vel.addScaledVector(n, -1.45 * vn);   // reflect (≈0.45 restitution)
@@ -75,7 +88,7 @@ export class GrenadeManager {
       }
       pr.mesh.position.copy(pr.pos);
       pr.mesh.rotation.x += dt * 9; pr.mesh.rotation.y += dt * 6;
-      if (pr.t >= pr.fuse) { this.detonate(pr); g.scene.remove(pr.mesh); this.projectiles.splice(i, 1); }
+      if (pr.t >= pr.fuse || (pr.kind === 'shell' && this._touches(pr))) { this.detonate(pr); g.scene.remove(pr.mesh); this.projectiles.splice(i, 1); }
     }
 
     for (let i = this.fires.length - 1; i >= 0; i--) {
@@ -105,6 +118,9 @@ export class GrenadeManager {
       g.hud.kick?.(0.5);
       if (g.online) g.net.send({ t: 'grenade', kind: 'frag', pos: [pr.pos.x, pr.pos.y, pr.pos.z] });
       else this._fragOffline(pr.pos);
+    } else if (pr.kind === 'shell') {
+      g.effects.explosion(pr.pos, 1);
+      g.net.send({ t: 'grenade', kind: 'shell', pos: pr.pos.toArray() });
     } else {
       g.effects.explosion(pr.pos, 0.85);
       if (g.online) { g.net.send({ t: 'grenade', kind: 'molotov', pos: [pr.pos.x, pr.pos.y, pr.pos.z] }); this.addFire(pr.pos, MOLOTOV.dur, false); }

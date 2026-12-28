@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <title>DUST PROTOCOL — comic-book browser FPS</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A comic-book shooter that runs in the browser: hold out against wave after wave of zombies, beat the bosses, or battle bots.">
+<meta name="multiplayer" content="off">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 0l2 4 5-2-2 5 3 3-5 1 0 5-3-4-4 3 0-5-4-1 3-3-3-4 5 1z' fill='%23ffd02e' stroke='%231c1230' stroke-width='1'/></svg>">
 <style>
   :root {
@@ -83,6 +85,8 @@
 
   #boss { position: fixed; left: 50%; top: 78px; transform: translateX(-50%); width: min(440px, 60vw); text-align: center; }
   #boss .bar { width: 100%; height: 22px; --c: #ff4a6a; }
+  #boss.shield .bar { --c: #b060ff; }
+  #boss.shield b { color: #ff8fe0; }
   #boss b { display: block; position: relative; z-index: 1; margin-bottom: -9px; font-size: 21px; color: var(--yellow); text-shadow: var(--outline); }
 
   /* radar */
@@ -139,6 +143,20 @@
   .kf.t .k { color: #cf2418; } .kf.t .v { color: #0f6fd0; }
   .kf .wicon { width: 42px; height: 16px; fill: var(--ink); }
   .kf .hs { width: 17px; height: 17px; fill: #cf2418; color: #cf2418; }
+
+  /* end of a round, and good news */
+  #report { position: fixed; right: 20px; top: 34%; width: 236px; padding: 10px 16px 12px; font: 700 14.5px "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--paper); border: 4px solid var(--ink); border-radius: 15px; box-shadow: 5px 6px 0 var(--ink); transform: rotate(1deg); animation: report-in 0.3s cubic-bezier(0.3, 1.4, 0.6, 1); }
+  #report.hidden { display: none; }
+  #report h3 { margin: -4px 0 4px; font: 900 25px var(--comic); }
+  #report div { display: flex; justify-content: space-between; padding: 1.5px 0; }
+  #report b { font-family: var(--comic); font-weight: 900; }
+  #report hr { margin: 6px 0; border: 0; border-top: 3px dashed var(--ink); }
+  #report .bonus { color: #1b7a2c; }
+  #report p { margin-top: 8px; text-align: center; font: 900 14px var(--comic); }
+  #report kbd { color: #fff; background: var(--ink); }
+  @keyframes report-in { from { opacity: 0; transform: translateX(80px) rotate(6deg); } }
+  #toast { left: 170px; top: 268px; --for: 3.2s; --tilt: -1.5deg; padding: 5px 20px 8px; text-align: center; font: 700 15px "Segoe UI", Roboto, sans-serif; color: var(--ink); background: #a6e26a; border: 4px solid var(--ink); border-radius: 14px; box-shadow: 4px 5px 0 var(--ink); }
+  #toast b { display: block; font: 900 24px/1.15 var(--comic); }
 
   /* hit direction + flashes */
   #hitRing { position: fixed; left: 50%; top: 50%; width: 0; height: 0; }
@@ -260,7 +278,7 @@
   #menu.zombie-theme .pick { color: #fff; }
   #bestRound { margin-top: 2px; font: 900 15px var(--comic); color: var(--yellow); text-shadow: var(--outline); }
   .btn-pair { display: flex; gap: 12px; }
-  .btn-pair .btn { font-size: 15px; padding: 7px 12px 9px; text-align: center; }
+  .btn-pair .btn { font-size: 14px; padding: 7px 6px 9px; text-align: center; white-space: nowrap; }
   #menu .zombie-only { display: none; }
   #menu.zombie-theme .normal-mode { display: none; }
   #menu.zombie-theme .zombie-only { display: block; }
@@ -287,6 +305,42 @@
   #deathTimer { margin-top: 4px; font-size: 20px; color: var(--yellow); }
   #deathTip { display: inline-block; margin-top: 14px; padding: 5px 16px 6px; font: 600 14px "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--paper); border: 3px solid var(--ink); border-radius: 11px; text-shadow: none; }
 
+  /* level, challenges, gun paints */
+  .level { display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+  .level b { font: 900 20px var(--comic); }
+  .level .bar, .challenge .bar { flex: 1; width: auto; height: 16px; --c: #6fd050; }
+  #careerPanel .panel { width: 610px; }
+  #careerPanel h3 { margin: 16px 0 6px; font: 900 17px var(--comic); }
+  .challenge { display: grid; grid-template-columns: 1fr auto; gap: 2px 14px; margin-top: 7px; font-size: 14.5px; font-weight: 700; }
+  .challenge b { font-family: var(--comic); font-weight: 900; }
+  .challenge .bar { grid-column: 1 / -1; height: 13px; --c: var(--yellow); }
+  #paints { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  #paints button { padding: 7px 6px 5px; font: 900 13.5px var(--comic); color: var(--ink); background: #fff; border: 3px solid var(--ink); border-radius: 12px; cursor: pointer; }
+  #paints button:hover:enabled { background: #ffe9a8; }
+  #paints button[aria-pressed=true] { background: var(--yellow); }
+  #paints button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  #paints button:disabled { cursor: default; background: #e6dfd0; }
+  #paints button:disabled i { filter: grayscale(0.75) opacity(0.55); }
+  #paints i { display: block; height: 32px; margin-bottom: 4px; border: 3px solid var(--ink); border-radius: 8px; }
+  #paints small { display: block; font: 600 11.5px "Segoe UI", Roboto, sans-serif; }
+  #careerPanel .btn { margin-top: 18px; }
+  #endCareer { margin-top: 12px; }
+  #endCareer p { margin-bottom: 4px; font-size: 15px; font-weight: 700; }
+  #endCareer p b { font: 900 20px var(--comic); }
+  #menuLevel { margin-top: 14px; }
+  #menuLevel .level { font-size: 12.5px; }
+
+  #loading { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--ink); background: radial-gradient(circle, rgba(255, 255, 255, 0.4) 26%, transparent 29%) 0 0 / 14px 14px, linear-gradient(160deg, #ffb52e, #ff7a3a); transition: opacity 0.35s; }
+  #loading.done { opacity: 0; pointer-events: none; }
+  #loading b { display: block; font: 900 74px/0.86 var(--comic); letter-spacing: -2px; color: #fff; text-shadow: var(--outline-big); transform: rotate(-4deg) skewX(-6deg); }
+  #loading b i { display: block; font-size: 50px; font-style: normal; color: var(--yellow); }
+  #loading .bar { width: 260px; height: 20px; margin: 40px auto 12px; --c: var(--yellow); }
+  #loading .bar i { width: 45%; animation: load 1s ease-in-out infinite alternate; }
+  #loading.failed .bar { display: none; }
+  #loading p { max-width: 440px; margin: 0 auto; font: 900 16px var(--comic); }
+  #loading.failed p { margin-top: 36px; }
+  @keyframes load { from { transform: translateX(0); } to { transform: translateX(122%); } }
+
   #end .panel { width: 620px; }
   #endTitle { font-size: 52px !important; color: var(--yellow) !important; text-shadow: var(--outline-big); transform: rotate(-2deg); }
   #endSub { font-size: 15px; font-weight: 700; margin: 0 0 12px; }
@@ -308,6 +362,12 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+
+<!-- ============ until the game is ready ============ -->
+<div id="loading">
+  <div><b>DUST<i>PROTOCOL</i></b><div class="bar"><i></i></div><p id="loadingText">Inking the pages…</p></div>
+</div>
+<div id="toast" class="flash" role="status"></div>
 
 <!-- ============ in-game HUD ============ -->
 <div id="hud" class="hidden">
@@ -335,6 +395,7 @@
   <div id="banner" class="flash"></div>
   <div id="killNote" class="flash"></div>
   <div id="powerNote" class="flash"></div>
+  <div id="report" class="hidden"></div>
   <div id="buyPrompt" class="hidden"></div>
   <div id="lockHint" class="hidden">Click to take control</div>
   <div id="coach" class="hidden" role="status"></div>
@@ -405,13 +466,16 @@
     <button class="btn primary normal-mode" id="btnTeam">Team Battle<small>You and your bots against the red team</small></button>
     <button class="btn solo normal-mode" id="btnPlay">Solo vs Bots<small>Everyone is after you</small></button>
     <button class="btn online normal-mode" id="btnOnline">Play Online<small>Deathmatch with friends on this server</small></button>
-    <button class="btn zombie-mode normal-mode" id="btnZombies">Zombie Co-op<small>Hold out together, round after round</small></button>
+    <button class="btn zombie-mode normal-mode" id="btnZombies">Zombies<small>Hold out round after round, alone or together</small></button>
     <div class="pick zombie-only" id="diffPick">DIFFICULTY<div class="pick-row" role="group" aria-label="Difficulty"></div><small></small></div>
     <div class="pick" id="mapPick">MAP<div class="pick-row" role="group" aria-label="Map"></div><small></small></div>
     <div class="zombie-only" id="bestRound"></div>
-    <button class="btn zombie-mode zombie-only" id="btnZombieStart">Start Zombie Co-op</button>
+    <button class="btn zombie-mode zombie-only" id="btnZombieStart">Play Alone</button>
+    <button class="btn online zombie-only" id="btnZombieFriends">Play with Friends</button>
     <button class="btn zombie-only" id="btnZombieBack">Back to Main Modes</button>
+    <div id="menuLevel"></div>
     <div class="btn-pair">
+      <button class="btn" id="btnCareer">Challenges</button>
       <button class="btn" id="btnSettings">Settings</button>
       <button class="btn" id="btnHow">How to Play</button>
     </div>
@@ -425,8 +489,8 @@
       <div><b>R</b><span>reload</span></div>
       <div><b>G / H</b><span>frag grenade / molotov</span></div>
       <div><b>B</b><span>pick weapons</span></div>
-      <div><b>1 / 2 / 3 / Q</b><span>rifle / pistol / knife / last one</span></div>
-      <div><b>E</b><span>co-op: buy, upgrade, revive, repair</span></div>
+      <div><b>1 / 2 / 3 / 4 / Q</b><span>rifle / pistol / knife / boss gun / last one</span></div>
+      <div><b>E &middot; X</b><span>zombies: buy, revive, repair &middot; start the next round</span></div>
       <div><b>F &middot; TAB &middot; ESC</b><span>inspect &middot; scores &middot; pause</span></div>
     </div>
     <div id="menuFoot"></div>
@@ -470,6 +534,7 @@
     <div class="set-row"><span>Sensitivity</span><input type="range" id="sensRange" min="0.1" max="3" step="0.05"><span class="val" id="sensVal"></span></div>
     <div class="set-row"><span>Volume</span><input type="range" id="volRange" min="0" max="1" step="0.05"><span class="val"></span></div>
     <div class="set-row"><span>Field of View</span><input type="range" id="fovRange" min="60" max="100" step="1"><span class="val" id="fovVal"></span></div>
+    <div class="set-row"><label for="qualitySel">Graphics</label><select id="qualitySel"><option value="auto">Automatic</option><option value="high">Sharp</option><option value="medium">Balanced</option><option value="low">Fast</option></select></div>
     <div class="set-row"><span>Bot difficulty</span><select id="diffSel"><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select></div>
     <div class="set-row"><span>Bots (next match)</span><input type="range" id="botsRange" min="2" max="10" step="1"><span class="val" id="botsVal"></span></div>
     <div class="set-row"><span>Crosshair color</span><input type="color" id="xhColor"></div>
@@ -477,8 +542,20 @@
     <div class="set-row"><span>Crosshair gap</span><input type="range" id="xhGap" min="0" max="14" step="1"></div>
     <div class="set-row"><span>Crosshair thickness</span><input type="range" id="xhThick" min="1" max="4" step="0.5"></div>
     <div class="set-row"><span>Center dot</span><input type="checkbox" id="xhDot"></div>
-    <div class="set-row"><label for="tipsOn">Tips in Zombie Co-op</label><input type="checkbox" id="tipsOn"></div>
+    <div class="set-row"><label for="tipsOn">Tips in Zombies</label><input type="checkbox" id="tipsOn"></div>
     <button class="btn primary" id="btnSettingsBack">Back</button>
+  </div>
+</div>
+
+<!-- ============ level, challenges, gun paints ============ -->
+<div id="careerPanel" class="overlay shade hidden">
+  <div class="panel">
+    <h2>CHALLENGES</h2>
+    <div id="careerLevel"></div>
+    <div id="challenges"></div>
+    <h3>GUN PAINT</h3>
+    <div id="paints" role="group" aria-label="Gun paint"></div>
+    <button class="btn primary" id="btnCareerBack">Back</button>
   </div>
 </div>
 
@@ -489,6 +566,7 @@
     <div id="endSub"></div>
     <div class="sb-head"><span class="n">PLAYER</span><span>KO</span><span>OUT</span><span>PING</span></div>
     <div id="endBoard"></div>
+    <div id="endCareer"></div>
     <div id="endBtns">
       <button class="btn primary" id="btnAgain">Play Again</button>
       <button class="btn" id="btnEndMenu">Main Menu</button>

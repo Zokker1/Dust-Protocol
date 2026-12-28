@@ -11,7 +11,7 @@ import { PlayerController } from './player.js';
 import { HUD } from './hud.js';
 import { RemotePlayerManager } from './remotePlayers.js';
 import { NetworkClient } from './network.js';
-import { ZombieManager } from './zombies.js';
+import { ZOMBIE_MATERIALS, ZombieManager } from './zombies.js';
 import { GrenadeManager } from './grenades.js';
 import { LootManager } from './loot.js';
 import { PickupManager, POWER_COLOR, POWER_MATERIALS } from './pickups.js';
@@ -21,6 +21,7 @@ import {
 } from './zombieRules.js';
 import { MAPS, pickMap } from './maps/index.js';
 import { HAZARD_MATERIALS, Hazards } from './hazards.js';
+import { Career } from './career.js';
 import { Coach } from './coach.js';
 import { GRENADE_LOADOUT, MELEE_HEAD_MULT, PLAYER_PART_MULT, ZOMBIE_PART_MULT, bulletDamage } from './weaponStats.js';
 import { gunMaterials } from './gunModels.js';
@@ -36,7 +37,7 @@ const DEFAULTS = {
   sens: 1.0, vol: 0.7, fov: 75,
   xhColor: '#3aff3a', xhSize: 8, xhGap: 5, xhThick: 2, xhDot: false,
   diff: 'normal', bots: 6,
-  map: 'random', zombieDiff: DEFAULT_DIFFICULTY, tips: true,
+  map: 'random', zombieDiff: DEFAULT_DIFFICULTY, tips: true, quality: 'auto',
 };
 function loadSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dustproto') || '{}') }; }
@@ -52,20 +53,22 @@ const KILL_WORDS = ['POW!', 'BAM!', 'WHAM!'];
 // Keys the game uses. Ctrl is crouch, so Ctrl+<these> must not reach the browser.
 const GAME_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyB', 'KeyQ', 'KeyF', 'KeyG', 'KeyH', 'KeyE', 'KeyC',
-  'Space', 'Digit1', 'Digit2', 'Digit3',
+  'KeyX', 'Space', 'Digit1', 'Digit2', 'Digit3', 'Digit4',
 ]);
 const MENU_MUSIC = './assets/audio/Hardwired_Combat.mp3';
 const ZOMBIE_MENU_MUSIC = './assets/audio/Weight_of_the_Stone.mp3';
+// Our own server says so in the page; anywhere else there are only the modes that need none.
+const MULTIPLAYER = document.querySelector('meta[name=multiplayer]')?.content === 'on';
 const DEFAULT_MENU_SUB = 'The comic-book browser FPS';
-const ZOMBIE_MENU_SUB = 'Zombie survival co-op';
+const ZOMBIE_MENU_SUB = 'Rounds, waves and a boss with a beat';
 const DEFAULT_MENU_FOOT = [
   'Team Battle: first side to 50 knockouts. Solo: you against everyone, first to 30.',
-  'Online: up to 8 players on the same server &middot; share the link with friends.',
+  ...(MULTIPLAYER ? ['Online: up to 8 players on the same server &middot; share the link with friends.'] : []),
   'Fan-made tribute &middot; three.js &middot; every texture &amp; model is generated in code, sound effects by ElevenLabs.',
 ].join('<br>');
 const ZOMBIE_MENU_FOOT = [
-  'Survive round after round with friends on this server. Every round brings more of them, and tougher ones.',
-  'Knock them out for cash: guns, armor, perks and upgrades cost money, and so does ammo. Every fifth round a Titan comes.',
+  'Survive round after round. Every round brings more of them, and tougher ones.',
+  'Knock them out for cash: guns, armor, perks and upgrades cost money, and so does ammo. Every fifth round a Titan comes, every tenth DJ Rigor.',
 ].join('<br>');
 
 class Game {
@@ -75,11 +78,12 @@ class Game {
     this.fovKick = 0; // wider view while sliding or boosted
     this.canvas = document.getElementById('c');
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false }); // see InkRenderer
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+    this.sharpness = 1; // how much of the full resolution is drawn, see setQuality()
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.ink = new InkRenderer(this.renderer);
+    this.setQuality();
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 4, 30000);
@@ -113,6 +117,9 @@ class Game {
     this.arsenal = new Arsenal(this);
     this.hud.applyCrosshair(this.settings);
     this.hud.refreshAmmo();
+    this.career = new Career(this);
+    this.arsenal.paint(this.career.paint);
+    this.showCareer();
 
     this.raycaster = new THREE.Raycaster();
     this.raycaster.far = 8192;
@@ -193,13 +200,38 @@ class Game {
   // The state to return to when alive: online you can be hit, downed or respawned with the menu up.
   get aliveState() { return this.menuOpen ? 'paused' : 'playing'; }
 
+  // How many pixels are drawn. "Automatic" starts sharp and gives way when the computer cannot keep up.
+  setQuality() {
+    this.sharpness = { high: 1, medium: 0.72, low: 0.5 }[this.settings.quality] ?? 1;
+    this.slow = { t: 0, frames: 0 };
+    this.applySharpness();
+  }
+  applySharpness() {
+    this.renderer.setPixelRatio(Math.max(0.5, Math.min(devicePixelRatio, 1.75) * this.sharpness));
+    this.renderer.setSize(innerWidth, innerHeight);
+    this.ink.resize();
+  }
+  // Counts frames while playing. ms: how long the last one took.
+  watchSpeed(ms) {
+    if (this.settings.quality !== 'auto' || ms > 250 || document.hidden) return; // was away
+    const s = this.slow;
+    s.t += ms;
+    s.frames++;
+    if (s.t < 2500) return;
+    const fps = s.frames / s.t * 1000;
+    s.t = s.frames = 0;
+    if (fps >= 48 || this.sharpness <= 0.4) return;
+    this.sharpness = Math.max(0.4, this.sharpness * (fps < 30 ? 0.7 : 0.84));
+    this.applySharpness();
+  }
+
   // Draws the world and then, unless told otherwise, the player's weapon on top of it.
   render(weapon = true) {
     this.ink.render(this.scene, this.camera, weapon ? VIEW_LAYER : null, this.settings.fov);
   }
 
   warmup() {
-    this.effects.warmup(() => this.render(), this.camera, [...WARMUP_MATERIALS, ...POWER_MATERIALS, ...HAZARD_MATERIALS, ...Object.values(gunMaterials())]);
+    this.effects.warmup(() => this.render(), this.camera, [...WARMUP_MATERIALS, ...POWER_MATERIALS, ...HAZARD_MATERIALS, ...ZOMBIE_MATERIALS, ...Object.values(gunMaterials())]);
   }
 
   setMood(mood) {
@@ -264,6 +296,8 @@ class Game {
         case 'Digit1': this.arsenal.switchSlot(1); break;
         case 'Digit2': this.arsenal.switchSlot(2); break;
         case 'Digit3': this.arsenal.switchSlot(3); break;
+        case 'Digit4': this.arsenal.switchSlot(4); break;
+        case 'KeyX': this.getReady(); break;
         case 'Tab': this.hud.showScoreboard(true); break;
       }
     });
@@ -342,7 +376,9 @@ class Game {
     }
     $('btnOnline').onclick = () => this.promptOnline('deathmatch');
     $('btnZombies').onclick = () => this.showZombieMenu();
-    $('btnZombieStart').onclick = () => this.promptOnline('zombies');
+    $('btnZombieStart').onclick = () => this.playAlone();
+    $('btnZombieFriends').onclick = () => this.promptOnline('zombies');
+    if (!MULTIPLAYER) for (const id of ['btnOnline', 'btnZombieFriends']) $(id).remove(); // a plain website: nothing to connect to
     $('btnZombieBack').onclick = () => this.showDefaultMenu();
     $('btnOnlineCancel').onclick = () => $('onlinePanel').classList.add('hidden');
     $('btnOnlineJoin').onclick = () => this.joinOnline();
@@ -351,13 +387,20 @@ class Game {
     });
     $('btnHow').onclick = () => $('howPanel').classList.toggle('hidden');
     $('btnSettings').onclick = () => { this.settingsReturn = 'menu'; this.showOverlay('settings'); };
+    $('btnCareer').onclick = () => { this.showCareer(); this.showOverlay('careerPanel'); };
+    $('btnCareerBack').onclick = () => this.showOverlay('menu');
+    $('paints').onclick = (e) => {
+      const id = e.target.closest('button')?.dataset.paint;
+      if (id) { this.career.choose(id); this.showCareer(); $('paints').querySelector(`[data-paint=${id}]`).focus(); }
+    };
     $('btnSettingsBack').onclick = () => this.showOverlay(this.settingsReturn || 'menu');
     $('btnResume').onclick = () => this.resume();
     $('btnPauseSettings').onclick = () => { this.settingsReturn = 'pause'; this.showOverlay('settings'); };
     $('btnQuit').onclick = () => this.toMenu();
     $('btnAgain').onclick = () => {
       this.audio.init();
-      if (this.lastMatchWasOnline) {
+      if (this.lastMatchWasAlone) this.playAlone();
+      else if (this.lastMatchWasOnline) {
         $('onlineName').value = localStorage.getItem('dustproto_name') || $('onlineName').value || 'Player';
         this.pendingOnlineMode = this.matchMode === 'zombies' ? 'zombies' : 'deathmatch';
         this.joinOnline();
@@ -404,6 +447,13 @@ class Game {
     document.getElementById('bestRound').textContent = best ? `Your best: round ${best}` : 'No record yet';
   }
 
+  showCareer() {
+    const { career } = this;
+    document.getElementById('menuLevel').innerHTML = document.getElementById('careerLevel').innerHTML = career.bar();
+    document.getElementById('challenges').innerHTML = career.challenges();
+    document.getElementById('paints').innerHTML = career.paints();
+  }
+
   showZombieMenu() {
     this.menuTheme = 'zombies';
     this.setMood('zombie');
@@ -428,15 +478,16 @@ class Game {
   }
 
   showOverlay(name) {
-    for (const id of ['menu', 'pause', 'settings', 'end']) {
+    for (const id of ['menu', 'pause', 'settings', 'careerPanel', 'end']) {
       document.getElementById(id).classList.toggle('hidden', id !== name);
     }
     if (name === 'menu' || name === 'end') this.menuOpen = false;
+    if (name === 'menu') this.showCareer();
     if (name === 'pause' && this.state === 'playing') this.state = 'paused';
   }
 
   hideOverlays() {
-    for (const id of ['menu', 'pause', 'settings', 'end']) {
+    for (const id of ['menu', 'pause', 'settings', 'careerPanel', 'end']) {
       document.getElementById(id).classList.add('hidden');
     }
     this.menuOpen = false;
@@ -453,6 +504,7 @@ class Game {
     $('xhSize').value = s.xhSize; $('xhGap').value = s.xhGap;
     $('xhThick').value = s.xhThick; $('xhDot').checked = s.xhDot;
     $('tipsOn').checked = s.tips;
+    $('qualitySel').value = s.quality;
 
     const save = () => {
       localStorage.setItem('dustproto', JSON.stringify(s));
@@ -470,6 +522,7 @@ class Game {
     $('xhGap').oninput = () => { s.xhGap = +$('xhGap').value; save(); };
     $('xhThick').oninput = () => { s.xhThick = +$('xhThick').value; save(); };
     $('xhDot').onchange = () => { s.xhDot = $('xhDot').checked; save(); };
+    $('qualitySel').onchange = () => { s.quality = $('qualitySel').value; save(); this.setQuality(); };
     $('tipsOn').onchange = () => { s.tips = $('tipsOn').checked; if (s.tips) this.coach.forget(); save(); }; // back on: from the start
   }
 
@@ -482,7 +535,7 @@ class Game {
     const desc = panel.querySelector('p');
     if (title) title.textContent = mode === 'zombies' ? 'ZOMBIE CO-OP' : 'ONLINE DEATHMATCH';
     if (desc) desc.textContent = mode === 'zombies'
-      ? 'Play alone or with friends on this server. Whoever starts the match picks the map and the difficulty.'
+      ? 'Play with friends on this server. Whoever starts the match picks the map and the difficulty.'
       : 'Join the shared server. Open the same URL in another browser tab or send the link to a friend.';
     nameEl.value = localStorage.getItem('dustproto_name') || 'Player';
     panel.classList.remove('hidden');
@@ -493,6 +546,7 @@ class Game {
   async joinOnline() {
     const name = document.getElementById('onlineName').value.trim().slice(0, 20) || 'Player';
     localStorage.setItem('dustproto_name', name);
+    this.lastMatchWasAlone = false;
     document.getElementById('onlineError').textContent = '';
     document.getElementById('onlinePanel').classList.add('hidden');
     document.getElementById('onlineStatus').classList.remove('hidden');
@@ -510,6 +564,23 @@ class Game {
       document.getElementById('onlinePanel').classList.remove('hidden');
       this.audio.startMenuMusic();
     }
+  }
+
+  // Zombie Co-op on your own. It runs in this browser, so it works without a server, and can be paused.
+  async playAlone() {
+    const status = document.getElementById('onlineStatus');
+    this.net.onStatus = (t) => { document.getElementById('onlineStatusText').textContent = t; };
+    this.net.setStatus('Waking the dead…');
+    status.classList.remove('hidden');
+    this.audio.stopMenuMusic();
+    this.audio.init();
+    this.audio.setVolume(this.settings.vol);
+    this.lockPointer(); // now, while the click still counts
+    await new Promise(done => setTimeout(done, 60)); // let the message show: finding the routes takes a moment
+    await this.net.connect(localStorage.getItem('dustproto_name') || 'Player', 'zombies', { map: this.settings.map, difficulty: this.settings.zombieDiff }, true);
+    status.classList.add('hidden');
+    this.lastMatchWasAlone = true;
+    this.startOnlineMatch();
   }
 
   disconnectOnline(msg) {
@@ -570,6 +641,7 @@ class Game {
     this.online = true;
     this.lastMatchWasOnline = true;
     this.matchMode = 'zombies';
+    this.career.begin();
     this.setMood('zombie');
     this.resetFight();
     this.pickups.setActive(false);
@@ -615,6 +687,8 @@ class Game {
     this.forged = {};
     this.hazards.clear();
     this.coach.clear();
+    this.audio.stopBeat();
+    this.hud.hideReport();
     this.shakeV = 0;
     this.hud.setPerks();
     this.hud.setBoss(null);
@@ -642,10 +716,64 @@ class Game {
     const zs = this.zombieState || { round: 0, phase: 'joining', remaining: 0, nextRoundIn: 0 };
     const roundLabel = zs.phase === 'intermission'
       ? `NEXT ${Math.ceil(zs.nextRoundIn || 0)}`
-      : `R${zs.round || 1}`;
+      : `R${zs.round || 1}${zs.waves > 1 ? ` ${zs.wave}/${zs.waves}` : ''}`;
     this.hud.setTimer(roundLabel);
     this.hud.setScores(this.score, zs.remaining ?? this.zombies.zombies.size);
     this.hud.setBoss(this.zombies.bosses());
+  }
+
+  // ---------------- DJ Rigor ----------------
+  bossArrives(id) {
+    this.zombies.voice(id, 'boss_roar');
+    this.audio.startBeat();
+    this.shake(0.7);
+  }
+  // The announcements are the attack itself: rings and spotlights show where not to be.
+  bossAct({ id, act, dur, pos, stage }) {
+    const z = this.zombies.get(id), at = pos ? new THREE.Vector3(...pos) : z?.pos.clone();
+    if (!at) return;
+    const over = at.clone().setY(at.y + 165);
+    if (act === 'drop') { z?.strike(dur); this.zombies.voice(id, 'boss_windup'); }
+    else if (act === 'ring') {
+      this.hazards.bassRing(at);
+      this.effects.word('WUB!', over, '#ff5fd0', 110);
+      this.audio.play('boss_ring', at);
+      this.shake(0.35 * Math.max(0, 1 - at.distanceTo(this.player.pos) / 1200));
+    } else if (act === 'spot') this.hazards.spotlight(at, dur);
+    else if (act === 'crowd') { this.effects.word('ENCORE!', over, '#ffd23a', 120); this.audio.play('wave_horn', at); }
+    else if (act === 'shield') { this.hud.banner(stage === 1 ? 'SMASH THE SPEAKERS!' : 'THE SPEAKERS AGAIN!'); this.zombies.voice(id, 'boss_roar'); }
+    else if (act === 'open') { if (z) z.dazeT = dur; this.hud.banner('NOW! SHOOT HIM!'); this.audio.play('titan_crash', at); }
+    else if (act === 'end') {
+      this.audio.stopBeat();
+      this.audio.play('boss_end', at);
+      this.effects.explosion(at, 2);
+      for (const c of [0xff5fd0, 0xffd02e, 0x7de8ff]) this.effects.pop(at, c);
+      this.hud.banner('SHOW IS OVER!');
+      this.shake(0.8);
+    }
+  }
+  // Shots at him while his speakers stand.
+  blocked(id) {
+    const z = this.zombies.get(id);
+    if (!z || this.time < (this.blockedT ?? 0)) return;
+    this.blockedT = this.time + 0.5;
+    this.effects.word('BLOCKED!', z.pos.clone().setY(z.pos.y + 150), '#ff5fd0', 70);
+  }
+  // His cannon, the first time; later on it gets stronger.
+  takeTrophy(gun, level) {
+    if (this.arsenal.owned[gun]) { this.forged[gun] = level; this.arsenal.refillWeapon(gun); }
+    else this.arsenal.give(gun);
+    const { name } = WEAPONS[gun];
+    this.hud.powerNote(level ? `${name} x${FORGE[level - 1].damage}` : `${name}! Press 4`, 0xff5fd0);
+    this.hud.refreshAmmo();
+    this.audio.play('power');
+  }
+
+  // Between rounds: no need to wait for the clock.
+  getReady() {
+    if (this.state !== 'playing' || !this.zombieMode || this.zombieState?.phase !== 'intermission' || !this.zombieState.round) return;
+    this.net.send({ t: 'ready' });
+    this.hud.readyReport();
   }
 
   // A Titan announces what it is about to do, does it, or runs into a wall.
@@ -703,6 +831,7 @@ class Game {
     this.hud.hideDeath();
     this.hud.hideDowned();
     this.hud.setBoss(null);
+    this.audio.stopBeat();
     this.suppressPause = true;
     if (document.pointerLockElement) document.exitPointerLock();
     setTimeout(() => { this.suppressPause = false; }, 100);
@@ -715,7 +844,7 @@ class Game {
       const record = round > (all[key] || 0);
       if (record) localStorage.setItem('dustproto_best', JSON.stringify({ ...all, [key]: round }));
       document.getElementById('endSub').textContent =
-        `${this.world.map.name}, ${DIFFICULTIES[difficulty].label}: you made it to round ${round}. ${record ? 'New record!' : `Your best is round ${all[key]}.`} Score: ${me.kills}.`;
+        `${this.world.map.name}, ${DIFFICULTIES[difficulty].label}: you made it to round ${round}. ${record ? 'New record!' : `Your best is round ${all[key] ?? 0}.`} Score: ${me.kills}.`;
     } else {
       const won = me.kills >= (top?.kills ?? 0) && (top?.id === this.net.id || me.kills > (top?.kills ?? 0));
       this.audio.play(won ? 'win' : 'lose');
@@ -727,6 +856,7 @@ class Game {
     document.getElementById('endBoard').innerHTML = this.hud.rowsHtml(board.map(r => ({
       name: r.name, k: r.kills, d: r.deaths, ping: r.ping, you: r.id === this.net.id,
     })));
+    document.getElementById('endCareer').innerHTML = this.matchMode === 'zombies' ? this.career.summary() : '';
     this.pickups.setActive(false);
     this.grenades.clear();
     this.hazards.clear();
@@ -881,11 +1011,13 @@ class Game {
     this.releaseTriggers();
     this.hud.setBuyOpen(false);
     this.hud.setLockHint(false);
+    this.net.pause(true);
     this.showOverlay('pause');
   }
 
   resume() {
     this.hideOverlays();
+    this.net.pause(false);
     this.state = this.player.dead ? 'dead' : 'playing'; // may have died online meanwhile
     this.lockPointer();
   }
@@ -940,6 +1072,7 @@ class Game {
     document.getElementById('endTitle').textContent = title;
     document.getElementById('endSub').textContent = sub;
     document.getElementById('endBoard').innerHTML = this.hud.boardRows();
+    document.getElementById('endCareer').innerHTML = '';
     this.pickups.setActive(false);
     this.grenades.clear();
     this.hazards.clear();
@@ -1216,7 +1349,7 @@ class Game {
   // Extra damage from power-ups. Online the server decides; this is then only what gets shown.
   boosted(dmg, foe, weapon = 'knife') {
     if (foe.type) dmg *= forgeDamage(this.forged[weapon]);
-    if (foe.type && this.boosts.insta) return foe.type === 'titan' ? dmg * 3 : Math.max(dmg, foe.hp);
+    if (foe.type && this.boosts.insta) return ['titan', 'boss', 'speaker'].includes(foe.type) ? dmg * 3 : Math.max(dmg, foe.hp);
     return this.boosts.damage ? dmg * DAMAGE_MUL : dmg;
   }
 
@@ -1241,11 +1374,15 @@ class Game {
     const hits = this.raycaster.intersectObjects(this.shootCandidates(), false);
     const hit = hits[0];
     const end = hit ? hit.point : origin.clone().addScaledVector(dir, def.pellets ? 900 : 4000);
-    if (showTracer) this.effects.tracer(muzzlePos || origin, end);
+    if (def.bolt) this.effects.bolt([muzzlePos, end], true);
+    else if (showTracer) this.effects.tracer(muzzlePos || origin, end);
 
     if (!hit) return;
     const ud = hit.object.userData, foe = ud.bot || ud.remote || ud.zombie;
-    if (foe) {
+    if (foe?.shield) {
+      this.blocked(foe.id);
+      this.audio.play('impact', hit.point);
+    } else if (foe) {
       const hs = ud.part === 'head';
       const dmg = this.boosted(bulletDamage(def, (ud.zombie ? ZOMBIE_PART_MULT : PLAYER_PART_MULT)[ud.part], hit.distance), foe, def.id);
       this.audio.play(hs ? 'dink' : 'hit');
@@ -1427,6 +1564,7 @@ class Game {
   // ---------------- per-frame ----------------
   frame() {
     const now = performance.now();
+    if (this.state === 'playing') this.watchSpeed(now - this.last);
     const dt = clamp((now - this.last) / 1000, 0, 0.05);
     this.last = now;
     this.world.update(dt);
@@ -1441,7 +1579,7 @@ class Game {
       return;
     }
 
-    if (this.state === 'paused' && !this.online) {
+    if (this.state === 'paused' && (!this.online || this.net.local)) {
       this.render();
       return;
     }
@@ -1619,6 +1757,23 @@ class Game {
   }
 }
 
-const game = new Game();
+// Nobody should be left looking at an empty page.
+function start() {
+  const loading = document.getElementById('loading');
+  try {
+    const game = new Game();
+    if (matchMedia('(any-pointer: fine)').matches || TEST) loading.classList.add('done');
+    else fail('This game needs a keyboard and a mouse. Come back on a computer!');
+    return game;
+  } catch (err) {
+    fail('Your browser could not start 3D graphics (WebGL). Try another browser, or turn on hardware acceleration.');
+    throw err;
+  }
+  function fail(text) {
+    loading.classList.add('failed');
+    document.getElementById('loadingText').textContent = text;
+  }
+}
+const game = start();
 window.render_game_to_text = () => game.renderGameToText();
 window.advanceTime = (ms) => game.advanceTime(ms);

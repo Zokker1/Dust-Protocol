@@ -18,10 +18,21 @@ const SFX = {
   power: [2, 0.28, 0], streak: [2, 0.22, 0], buy: [2, 0.2, 0], go: [2, 0.25, 0], win: [2, 0.45, 0], lose: [2, 0.42, 0],
   zombie_groan: [4, 0.24, 0.1], zombie_attack: [3, 0.36, 0.08], zombie_round: [2, 0.45, 0],
   titan_roar: [3, 0.95, 0.03], titan_windup: [3, 0.6, 0.04], titan_charge: [3, 0.7, 0.03], titan_slam: [3, 1.6, 0.04], titan_crash: [3, 1.2, 0.04],
+  shot_p90: [2, 0.42, 0.04], shot_sawed: [2, 1.3, 0.03], shot_thumper: [2, 0.8, 0.04], shot_zapper: [2, 0.5, 0.05], shot_bass: [2, 1.3, 0.03],
+  boss_roar: [2, 1.0, 0.02], boss_windup: [2, 0.7, 0.03], boss_ring: [2, 1.2, 0.03], boss_spot: [2, 0.7, 0.06], boss_speaker: [2, 1.2, 0.04], boss_end: [1, 1.1, 0],
+  wave_horn: [2, 0.4, 0.02],
   acid_spit: [3, 0.34, 0.07], acid_splash: [3, 0.42, 0.08],
 };
 // Played instead of a recording that is missing and has no synthesized version either.
-const STAND_IN = { titan_slam: 'explosion', titan_crash: 'explosion', acid_splash: 'poof' };
+const STAND_IN = {
+  shot_p90: 'shot_mp9', shot_sawed: 'shot_nova', shot_thumper: 'nade_throw', shot_bass: 'explosion', wave_horn: 'zombie_round',
+  boss_roar: 'titan_roar', boss_windup: 'titan_windup', boss_ring: 'titan_slam', boss_spot: 'poof', boss_speaker: 'titan_crash', boss_end: 'win',
+  titan_slam: 'explosion', titan_crash: 'explosion', acid_splash: 'poof',
+};
+
+// DJ Rigor's track: sixteen steps of drums and bass at 128 beats per minute, played by oscillators.
+const STEP = 60 / 128 / 4;
+const BASS_LINE = [0, 41.2, 41.2, 0, 0, 41.2, 49, 0, 0, 41.2, 41.2, 0, 0, 61.7, 55, 49];
 
 export class AudioSys {
   constructor() {
@@ -34,6 +45,52 @@ export class AudioSys {
     this.menuMusicStarted = false;
     this.files = new Map();   // file name -> encoded bytes, waiting for the audio context
     this.samples = {};        // name -> { takes: [AudioBuffer], last, t, n }
+  }
+
+  startBeat() {
+    if (!this.ctx || this.beatTimer) return;
+    const out = this.ctx.createGain();
+    out.gain.value = 0.34;
+    out.connect(this.master);
+    this.beat = { out, step: 0, at: this.ctx.currentTime + 0.1 };
+    this.beatTimer = setInterval(() => this._beat(), 60);
+  }
+  stopBeat() {
+    if (!this.beatTimer) return;
+    clearInterval(this.beatTimer);
+    this.beatTimer = null;
+    this.beat.out.gain.linearRampToValueAtTime(0, this.ctx.currentTime + 0.4);
+  }
+  // Writes the next few notes, a little ahead of time so that they come out even.
+  _beat() {
+    const { ctx, beat } = this, { out } = beat;
+    if (ctx.currentTime - beat.at > 0.5) beat.at = ctx.currentTime; // the game was paused
+    const note = (type, f0, f1, at, dur, gain) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, at);
+      if (f1) o.frequency.exponentialRampToValueAtTime(f1, at + dur * 0.6);
+      g.gain.setValueAtTime(gain, at);
+      g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+      o.connect(g).connect(out);
+      o.start(at); o.stop(at + dur + 0.02);
+    };
+    const hiss = (freq, at, dur, gain) => {
+      const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+      s.buffer = this.noiseBuf; f.type = 'highpass'; f.frequency.value = freq;
+      g.gain.setValueAtTime(gain, at);
+      g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+      s.connect(f).connect(g).connect(out);
+      s.start(at, Math.random() * 0.5, dur + 0.02);
+    };
+    for (; beat.at < ctx.currentTime + 0.2; beat.at += STEP, beat.step = (beat.step + 1) % 64) {
+      const s = beat.step % 16, { at } = beat;
+      if (s % 4 === 0) note('sine', 150, 42, at, 0.26, 1.2);
+      if (s % 4 === 2) hiss(7000, at, 0.06, 0.35);
+      if (s % 8 === 4) hiss(1700, at, 0.14, 0.5);
+      if (BASS_LINE[s]) note('sawtooth', BASS_LINE[s] * 2, 0, at, STEP * 1.5, 0.3);
+      if (beat.step >= 32 && s % 3 === 0) note('square', [330, 392, 494, 392, 330, 294][s / 3], 0, at, STEP * 1.2, 0.09);
+    }
   }
 
   // Fetches the recordings in the background; init() decodes them once sound is allowed.
@@ -198,6 +255,12 @@ export class AudioSys {
     if (STAND_IN[name]) { this.play(STAND_IN[name], pos, rate); return; }
     const b = (g = 1) => this._bus(pos, g);
     switch (name) {
+      case 'shot_zapper': {
+        const o = b(0.7);
+        this._tone(o, { f0: 1900, f1: 240, dur: 0.13, type: 'sawtooth', gain: 0.5 });
+        this._noise(o, { dur: 0.09, freq: 4200, q: 1.2, gain: 0.5 });
+        break;
+      }
       case 'shot_ak': {
         const o = b(0.9);
         this._noise(o, { dur: 0.14, freq: 850, q: 0.7, gain: 1.0 });

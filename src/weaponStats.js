@@ -10,6 +10,13 @@ export const WEAPON_STATS = {
   awp:    { dmg: 115, rpm: 41,  rangeMod: 0.99, armorPen: 0.975, drawT: 1.0 },
   mp9:    { dmg: 26,  rpm: 857, rangeMod: 0.74, armorPen: 0.6,   drawT: 0.4 },
   m249:   { dmg: 32,  rpm: 750, rangeMod: 0.97, armorPen: 0.8,   drawT: 0.65 },
+  p90:    { dmg: 25,  rpm: 857, rangeMod: 0.84, armorPen: 0.65,  drawT: 0.45 },
+  sawed:  { dmg: 27,  rpm: 170, rangeMod: 0.4,  armorPen: 0.5,   drawT: 0.4, pellets: 14 },
+  // Only against zombies. blast: what the shell it fires blows up; chain: how many more the bolt
+  // jumps to, how far and how weakened; cone: everything in front, how far and how wide (cosine).
+  thumper: { dmg: 170, rpm: 100, rangeMod: 1, armorPen: 0.5, drawT: 0.6, zombies: true, blast: 210 },
+  zapper:  { dmg: 74, rpm: 220, rangeMod: 0.97, armorPen: 0.6, drawT: 0.5, zombies: true, chain: { jumps: 3, reach: 270, keep: 0.7 } },
+  bass:    { dmg: 190, rpm: 66, rangeMod: 1, armorPen: 0.5, drawT: 0.6, zombies: true, cone: { reach: 640, cos: 0.86 } },
 };
 
 // Damage multipliers per hitbox.

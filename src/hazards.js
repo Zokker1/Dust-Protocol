@@ -1,19 +1,21 @@
-// Dangers in zombie co-op that can be seen coming: acid in the air and on the floor, and the
-// markings that announce a Titan's slam or charge.
+// Dangers in zombie co-op that can be seen coming: acid in the air and on the floor, the markings
+// that announce a Titan's slam or charge, and DJ Rigor's rings and spotlights.
 import * as THREE from 'three';
-import { ACID } from './zombieRules.js';
+import { ACID, BOSS } from './zombieRules.js';
 
 const flat = (color, opacity = 1) => new THREE.MeshBasicMaterial({
   color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   ...(opacity < 1 ? { transparent: true, opacity, depthWrite: false } : {}),
 });
 const GOO_MAT = { acid: flat(0x9cf03a), hex: flat(0xc86bff) };
-const WARN = { line: flat(0xff4a2e), fill: flat(0xff4a2e, 0.42), acid: flat(0x9cf03a, 0.35), hex: flat(0xc86bff, 0.35), wave: flat(0xfff4c8) };
+const WARN = { line: flat(0xff4a2e), fill: flat(0xff4a2e, 0.42), acid: flat(0x9cf03a, 0.35), hex: flat(0xc86bff, 0.35), wave: flat(0xfff4c8), bass: flat(0xff5fd0), bassFill: flat(0xff5fd0, 0.35), spot: flat(0xffe94a), spotFill: flat(0xffe94a, 0.4), beam: flat(0xfff6a8, 0.16) };
+WARN.beam.side = THREE.FrontSide; // invisible from inside, where it would only be in the way
 export const HAZARD_MATERIALS = [...Object.values(GOO_MAT), ...Object.values(WARN)];
 
 const ball = new THREE.IcosahedronGeometry(1, 3);
 const disc = new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2);
 const ring = new THREE.RingGeometry(0.94, 1, 56).rotateX(-Math.PI / 2);
+const hoop = new THREE.RingGeometry(0.88, 1, 40);
 const strip = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, -0.5); // from the origin along -z
 // A puddle: a circle with bulges.
 const puddle = (() => {
@@ -24,6 +26,8 @@ const puddle = (() => {
   }
   return g.rotateX(-Math.PI / 2);
 })();
+const wall = new THREE.CylinderGeometry(1, 1, 1, 64, 1, true).translate(0, 0.5, 0);
+const beam = new THREE.CylinderGeometry(0.22, 1, 1, 28, 1, true).translate(0, 0.5, 0);
 const CHARGE_LEN = 720, CHARGE_WIDTH = 120;
 
 export class Hazards {
@@ -100,6 +104,40 @@ export class Hazards {
   wave(pos, radius, dur = 0.35) {
     const m = this._mesh(ring, WARN.wave, pos.clone().setY(pos.y + 5));
     this._run(dur, [m], (k) => m.scale.setScalar(Math.max(1, radius * (1 - (1 - k) ** 2))));
+  }
+
+  // A ring of bass running over the floor: as high as you have to jump.
+  bassRing(pos) {
+    const at = pos.clone().setY(pos.y + 1.5), w = this._mesh(wall, WARN.bass, at), glow = this._mesh(ring, WARN.wave, at);
+    this._run((BOSS.RING_REACH - 40) / BOSS.RING_SPEED, [w, glow], (k) => {
+      const r = 40 + (BOSS.RING_REACH - 40) * k;
+      w.scale.set(r, 15 * Math.min(1, (1 - k) * 6), r);
+      glow.scale.setScalar(r * 0.995);
+    });
+  }
+
+  // A spotlight that is about to go up.
+  spotlight(pos, dur) {
+    const g = this.game, at = pos.clone().setY(pos.y + 1.6), edge = this._mesh(ring, WARN.spot, at), fill = this._mesh(disc, WARN.spotFill, at), light = this._mesh(beam, WARN.beam, at);
+    edge.scale.setScalar(BOSS.SPOT_RADIUS);
+    light.scale.set(BOSS.SPOT_RADIUS, 900, BOSS.SPOT_RADIUS);
+    this._run(dur, [edge, fill, light], (k) => fill.scale.setScalar(Math.max(0.01, BOSS.SPOT_RADIUS * k)), () => {
+      g.effects.flare(at, BOSS.SPOT_RADIUS, g.player.pos.distanceTo(at) < BOSS.SPOT_RADIUS * 1.6);
+      g.audio.play('boss_spot', at);
+    });
+  }
+
+  // What comes out of the Bass Cannon: hoops of sound, growing as they go.
+  blare(from, dir, reach) {
+    for (let i = 0; i < 4; i++) {
+      const m = this._mesh(hoop, i % 2 ? WARN.wave : WARN.bass, from);
+      m.lookAt(from.clone().add(dir));
+      this._run(0.34 + i * 0.06, [m], (k) => {
+        const far = Math.max(0, k * 1.25 - i * 0.08) * reach;
+        m.position.copy(from).addScaledVector(dir, far + 14);
+        m.scale.setScalar(5 + far * 0.42);
+      });
+    }
   }
 
   update(dt) {

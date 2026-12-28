@@ -1,7 +1,7 @@
 // Server-driven co-op zombie enemies with local interpolation and hitboxes.
 import * as THREE from 'three';
 import { clamp, disposeModel } from './utils.js';
-import { ZOMBIE_STYLE, ZombieModel } from './characters.js';
+import { SpeakerModel, ZOMBIE_STYLE, ZombieModel } from './characters.js';
 
 class Zombie {
   constructor(data, manager) {
@@ -9,7 +9,7 @@ class Zombie {
     this.id = data.id;
     this.type = data.type || 'shambler';
     this.name = data.name || ZOMBIE_STYLE[this.type]?.label || 'Zombie';
-    this.model = new ZombieModel(this.type, { zombie: this });
+    this.model = this.type === 'speaker' ? new SpeakerModel({ zombie: this }) : new ZombieModel(this.type, { zombie: this });
     this.group = this.model.group;
     this.parts = this.model.parts;
     this.hitParts = this.model.hitParts;
@@ -49,12 +49,25 @@ class Zombie {
     this.hp = data.hp ?? this.hp;
     this.maxHp = data.maxHp ?? this.maxHp;
     this.alive = data.alive !== false;
+    this.setShield(!!data.shield);
     if (instant) {
       this.pos.copy(this.targetPos);
       this.yaw = this.targetYaw;
       this.group.position.copy(this.pos);
       this.group.rotation.y = this.yaw;
     }
+  }
+
+  // Behind his speakers nothing gets through to DJ Rigor.
+  setShield(on) {
+    if (on === !!this.shield) return;
+    if (on) {
+      this.shield = new THREE.Mesh(shieldGeo, shieldMat);
+      for (const turn of [0, 1.05, 2.1]) { const band = new THREE.Mesh(bandGeo, bandMat); band.rotation.set(0.5, turn, 0); this.shield.add(band); }
+      this.shield.position.y = 42;
+      this.group.add(this.shield);
+    }
+    else { this.group.remove(this.shield); this.shield = null; }
   }
 
   flashHit() {
@@ -87,6 +100,13 @@ class Zombie {
     }
     this.dazeT = Math.max(0, this.dazeT - dt);
     this.group.rotation.z = this.dazeT > 0 ? Math.sin(this.dazeT * 9) * 0.14 : 0;
+    if (this.shield) { // dancing while nobody can touch him
+      const beat = performance.now() / 470 * Math.PI;
+      this.group.position.y += Math.abs(Math.sin(beat)) * 9;
+      this.group.rotation.z = Math.sin(beat) * 0.09;
+      reach = 0.5 + Math.sin(beat) * 0.5;
+      this.shield.rotation.set(beat * 0.1, beat * 0.16, 0);
+    }
     this.model.setStride(sway, reach);
     this.group.visible = this.alive;
 
@@ -98,8 +118,13 @@ class Zombie {
   }
 }
 
+const shieldGeo = new THREE.SphereGeometry(62, 28, 18), bandGeo = new THREE.TorusGeometry(62, 1.5, 6, 44);
+const shieldMat = new THREE.MeshBasicMaterial({ color: 0xff5fd0, transparent: true, opacity: 0.22, depthWrite: false, fog: false }), bandMat = new THREE.MeshBasicMaterial({ color: 0xff8fe0, fog: false });
+for (const o of [shieldGeo, bandGeo, shieldMat, bandMat]) o.userData.shared = true;
+export const ZOMBIE_MATERIALS = [shieldMat, bandMat];
+
 // How deep each kind sounds (1 = as recorded).
-const VOICE = { runner: 1.25, stalker: 1.12, bomber: 0.92, summoner: 0.82, brute: 0.7, titan: 0.52 };
+const VOICE = { runner: 1.25, stalker: 1.12, bomber: 0.92, summoner: 0.82, brute: 0.7, titan: 0.52, boss: 0.62 };
 const HEARD = 1500; // farther groans would be too faint to notice
 
 export class ZombieManager {
@@ -152,21 +177,26 @@ export class ZombieManager {
 
   // One of the zombies nearby groans, so you hear where they come from. A crowd groans more often.
   groan() {
-    const near = [...this.zombies.values()].filter(z => z.alive && z.pos.distanceTo(this.game.player.pos) < HEARD);
+    const near = [...this.zombies.values()].filter(z => z.alive && z.type !== 'speaker' && z.pos.distanceTo(this.game.player.pos) < HEARD);
     if (near.length) this.voice(near[Math.floor(Math.random() * near.length)].id, 'zombie_groan');
     this.groanT = (0.8 + Math.random() * 1.6) * (near.length > 8 ? 0.8 : 1.5);
   }
 
   voice(id, name) {
     const z = this.zombies.get(id);
-    if (z) this.game.audio.play(name, z.pos, name.startsWith('titan_') ? 1 : VOICE[z.type] ?? 1);
+    if (z) this.game.audio.play(name, z.pos, /^(titan|boss)_/.test(name) ? 1 : VOICE[z.type] ?? 1);
   }
 
-  // The Titans of this round: their names and how much health they have left together.
+  // The boss or the Titans of this round: name, and how much health they have left together.
   bosses() {
-    const list = [...this.zombies.values()].filter(z => z.type === 'titan' && z.alive);
+    const all = [...this.zombies.values()].filter(z => z.alive), dj = all.find(z => z.type === 'boss');
+    if (dj) {
+      const speakers = all.filter(z => z.type === 'speaker').length;
+      return { type: 'boss', left: dj.hp / dj.maxHp, shield: !!dj.shield, name: dj.shield ? `SMASH THE SPEAKERS: ${speakers} LEFT` : 'DJ RIGOR' };
+    }
+    const list = all.filter(z => z.type === 'titan');
     if (!list.length) return null;
-    return { name: list.length > 1 ? `TITANS x${list.length}` : 'TITAN', left: list.reduce((n, z) => n + z.hp, 0) / list.reduce((n, z) => n + z.maxHp, 0) };
+    return { type: 'titan', name: list.length > 1 ? `TITANS x${list.length}` : 'TITAN', left: list.reduce((n, z) => n + z.hp, 0) / list.reduce((n, z) => n + z.maxHp, 0) };
   }
 
   alivePartMeshes() {

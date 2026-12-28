@@ -239,12 +239,15 @@ export const ZOMBIE_STYLE = {
   bomber: { label: 'Bomber', skin: 0xf2a25a, cloth: 0xb8432a, pants: 0x5a3a3a, scale: 1.12, eye: 0xfff06a },
   summoner: { label: 'Necromancer', skin: 0xb79cf0, cloth: 0x5a2f9a, pants: 0x35205e, scale: 1.24, eye: 0xff6af0 },
   titan: { label: 'Titan', skin: 0xe8607e, cloth: 0x3a4a86, pants: 0x35265a, scale: 1.9, eye: 0xfff06a },
+  boss: { label: 'DJ Rigor', skin: 0x6fe0c0, cloth: 0xff3f9a, pants: 0x3a2080, scale: 1.75, eye: 0x7de8ff },
+  speaker: { label: 'Speaker', skin: 0x3a2470, cloth: 0xffc83a, pants: 0x2a1650, scale: 1, eye: 0xff5fd0 },
 };
+const BIG = new Set(['brute', 'titan', 'boss']);
 const BONE = 0xfff2cf, GORE = 0xd8344a, DARK = 0x2a1230;
 const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k).getHex();
 
 function zombieTorso(type) { // origin = centre of the 25x31x15 torso box
-  const c = ZOMBIE_STYLE[type], s = new Sculpt(), big = type === 'brute' || type === 'titan', robe = type === 'summoner';
+  const c = ZOMBIE_STYLE[type], s = new Sculpt(), big = BIG.has(type), robe = type === 'summoner';
   s.blob(c.cloth, [big ? 28 : 23.5, 20, 15.5], [0, 5, 0], { round: 0.55, seg: 7, taper: 0.8 });
   s.blob(c.skin, [16, 13, 12], [0, -8, 0.4], { round: 0.6, seg: 5 });
   s.blob(c.pants, [19.5, 9, 13], [0, -14, 0], { round: 0.5, seg: 5 });
@@ -260,6 +263,12 @@ function zombieTorso(type) { // origin = centre of the 25x31x15 torso box
     for (const x of [-12.5, 12.5]) s.blob(c.skin, [13, 12, 13], [x, 10, 0], { round: 0.8, seg: 6 });
     for (const [x, y] of [[-14, 15], [13.4, 15.6], [-9.4, 16.6], [9, 16]]) s.limb(BONE, [x, y, 0], [x * 1.16, y + 6, 1], 1.8, 0.2, 7);
     s.box(shade(c.cloth, 0.6), [31, 3.4, 16.4], [0, 2, 0], [0, 0, 0.5], 1);
+  }
+  if (type === 'boss') { // a gold chain with a record on it, and a studded belt
+    for (let i = 0; i < 9; i++) { const a = -1.1 + i * 0.275; s.ball(0xffc83a, 1.5, [Math.sin(a) * 9.6, 11.5 - Math.cos(a) * 9.5, -8.4], 8); }
+    s.add(0x241436, new THREE.CylinderGeometry(6, 6, 1.4, 26).rotateX(Math.PI / 2), [0, -0.5, -9.2]).add(0xffc83a, new THREE.CylinderGeometry(2.2, 2.2, 1.7, 18).rotateX(Math.PI / 2), [0, -0.5, -9.3]);
+    s.box(0xffc83a, [20.6, 3.4, 14], [0, -11, 0], null, 1).box(0x241436, [6.6, 4.6, 1.6], [0, -11, -7.3], null, 0.6);
+    for (const x of [-1, 1]) s.box(c.cloth, [6, 5, 3], [x * 5.4, 13, -6], [0.2, 0, x * 0.5], 1.2); // collar
   }
   if (type === 'runner') s.box(BONE, [6, 6, 1], [4.6, 6, -8], [0, 0, 0.1], 0.5).box(c.cloth, [3, 3.4, 1], [4.6, 6, -8.5], [0, 0, 0.1], 0.3);
   if (type === 'spitter') for (const [x, y, z, r] of [[8, 4, -5.5, 2.6], [-8, 9, 5.5, 3], [4, 1, 6.6, 3.2]]) s.ball(0xb4f04a, r, [x, y, z], 10);
@@ -295,6 +304,11 @@ function zombieHead(type) { // origin = centre of the 16u head box
   } else if (type === 'titan') {
     s.box(0x59607e, [16.8, 4.6, 15.8], [0, 6.2, 0.6], [0, 0, 0], 1.6).ball(0xffc83a, 1.7, [0, 6.2, -7.4], 9);
     for (const x of [-1, 1]) s.limb(BONE, [x * 7, 6.4, 0], [x * 14, 9, -2], 2.8, 2.2, 9).limb(BONE, [x * 14, 9, -2], [x * 16.4, 17, -6], 2.2, 0.2, 9); // horns
+  } else if (type === 'boss') { // mohawk and headphones
+    for (let i = 0; i < 6; i++) s.limb([0xff3f9a, 0xffd02e][i % 2], [0, 6.4 - Math.abs(i - 2) * 0.5, -5 + i * 2.4], [0, 16.5 - Math.abs(i - 2) * 1.5, -6.4 + i * 3.4], 2.3, 0.4, 7);
+    s.add(0xf4f7ff, new THREE.TorusGeometry(10, 1.3, 8, 26, Math.PI), [0, 1.4, 1]);
+    for (const x of [-1, 1]) s.blob(0xffc83a, [5, 11, 10], [x * 9.8, 1, 1], { round: 0.7, seg: 6 }).add(0x241436, new THREE.CylinderGeometry(3, 3, 1, 18).rotateZ(Math.PI / 2), [x * 12.4, 1, 1]);
+    s.box(0x241436, [15.6, 5.4, 3], [0, 2.4, -6.6], null, 1.4); // shades, see zombieGlow
   } else if (type === 'brute') {
     s.box(0x6a7088, [16.4, 5, 15.4], [0, 6.4, 0.6], [0, 0, 0.05], 1.8); // iron plate, bolted on
     for (const x of [-6, 6]) s.ball(BONE, 1.3, [x, 6.4, -7.2], 7);
@@ -306,7 +320,7 @@ function zombieHead(type) { // origin = centre of the 16u head box
 }
 
 function zombieArm(type) { // origin at the shoulder, reaching along -z
-  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = type === 'brute' || type === 'titan' ? 1.35 : type === 'runner' ? 0.85 : 1;
+  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = BIG.has(type) ? 1.35 : type === 'runner' ? 0.85 : 1;
   s.limb(c.skin, [0, 0, 0.5], [0, -0.7, -11], 3.4 * k, 2.9 * k).limb(c.skin, [0, -0.7, -11], [0, 0.3, -19], 2.9 * k, 2.5 * k);
   s.limb(c.cloth, [0, 0.1, 1], [0, -0.4, -7], 4.5 * k, 4.4 * k, 10);
   if (type === 'summoner') s.limb(c.cloth, [0, -0.4, -7], [0, -1.6, -16], 4.4, 5.8, 11);
@@ -320,7 +334,7 @@ function zombieArm(type) { // origin at the shoulder, reaching along -z
 }
 
 function zombieLeg(type, lower) {
-  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = type === 'brute' || type === 'titan' ? 1.2 : 1;
+  const c = ZOMBIE_STYLE[type], s = new Sculpt(), k = BIG.has(type) ? 1.2 : 1;
   if (!lower) s.limb(c.pants, [0, -1, 0], [0, -13.5, -0.5], 5.2 * k, 4.4 * k, 10);
   else {
     s.limb(c.pants, [0, 0, 0], [0, -5, 0.5], 4.4 * k, 4.3 * k, 10).limb(c.skin, [0, -5, 0.5], [0, -11.4, 0.6], 3 * k, 2.8 * k, 9);
@@ -333,7 +347,11 @@ function zombieLeg(type, lower) {
 
 function zombieGlow(type, where) {
   const s = new Sculpt(), eye = ZOMBIE_STYLE[type].eye;
-  if (where === 'head') { // one eye bulges more than the other
+  if (type === 'boss') { // an equalizer runs over his shades and his chest
+    const bars = where === 'head' ? [[-6, 1.8], [-4, 3], [-2, 1.4], [2, 2.6], [4, 3.4], [6, 1.6]] : [];
+    for (const [x, h] of bars) s.box(x < 0 ? eye : 0xff5fd0, [1.4, h, 0.6], [x, 2.4, -8.2], null, 0.2);
+    if (where === 'torso') s.add(eye, new THREE.CylinderGeometry(1, 1, 0.6, 14).rotateX(Math.PI / 2), [0, -0.5, -10.2]);
+  } else if (where === 'head') { // one eye bulges more than the other
     for (const [x, r] of [[-3.6, 2.7], [3.6, 2]]) s.ball(eye, r, [x, 2.2, -6.8], 12).ball(DARK, r * 0.4, [x * 0.92, 2.1, -6.8 - r * 0.78], 7);
   } else if (type === 'spitter') {
     s.blob(0x7dff3a, [10, 10, 8], [0, 9, -7.4], { round: 0.9, seg: 8 }).ball(0xc8ff6a, 2.6, [5.6, 3, -7.4], 10).ball(0xc8ff6a, 2, [-3, 15.4, -6], 10);
@@ -380,7 +398,7 @@ export class ZombieModel {
       return shin;
     });
     for (const [where, parent] of [['head', p.head], ['torso', p.torso]]) {
-      if (where === 'torso' && !['spitter', 'bomber', 'summoner', 'titan'].includes(type)) continue;
+      if (where === 'torso' && !['spitter', 'bomber', 'summoner', 'titan', 'boss'].includes(type)) continue;
       parent.add(new THREE.Mesh(cached(`${type}glow${where}`, () => zombieGlow(type, where)), glowMat));
     }
     this.hitParts = [
@@ -401,6 +419,39 @@ export class ZombieModel {
     this.shins[1].rotation.x = -Math.max(0, sway) * 1.1;
   }
 
+  flash(r, g, b) { this.material.emissive.setRGB(r, g, b); }
+}
+
+// One of DJ Rigor's speakers. The cones are the weak spot, and they move with the beat.
+export class SpeakerModel {
+  constructor(owner) {
+    const g = this.group = new THREE.Group(), c = ZOMBIE_STYLE.speaker;
+    this.material = bodyMaterial();
+    const p = this.parts = { torso: hitBox(66, 108, 48, [0, 54, 0]), head: hitBox(48, 48, 14, [0, 37, -25]), arm: hitBox(28, 28, 12, [0, 84, -24]) };
+    g.add(...Object.values(p));
+    skinMesh(cached('speakerbox', () => {
+      const s = new Sculpt();
+      s.box(c.skin, [66, 104, 48], [0, 0, 0], null, 4).box(c.pants, [57, 95, 3], [0, 0, -23.6], null, 1.4);
+      for (const x of [-1, 1]) for (const y of [-1, 1]) s.box(c.cloth, [11, 11, 50], [x * 29, y * 48, 0], null, 3);
+      for (const x of [-1, 1]) s.limb(0xf4f7ff, [x * 14, 50, 2], [x * 14, 59, 2], 2, 2, 8);
+      return s.limb(0xf4f7ff, [-14, 59, 2], [14, 59, 2], 2.4, 2.4, 9).done();
+    }), this.material, p.torso);
+    const cone = (r) => cached('speakercone' + r, () => {
+      const s = new Sculpt();
+      s.add(c.cloth, new THREE.TorusGeometry(r, r * 0.11, 8, 30), [0, 0, -1]).add(0x241436, new THREE.CylinderGeometry(r, r * 0.45, r * 0.3, 28, 1, true).rotateX(-Math.PI / 2), [0, 0, 0]);
+      return s.add(0x4a3490, new THREE.CylinderGeometry(r * 0.96, r * 0.96, 1, 28).rotateX(Math.PI / 2), [0, 0, 1.5]).ball(0x241436, r * 0.36, [0, 0, 0], 14).done();
+    });
+    const lit = (r) => cached('speakerglow' + r, () => new Sculpt().add(c.eye, new THREE.TorusGeometry(r * 0.66, r * 0.07, 6, 28), [0, 0, -1.6]).ball(c.eye, r * 0.2, [0, 0, -r * 0.24], 12).done());
+    this.cones = [[p.head, 22, 0], [p.arm, 12, -0.5]].map(([parent, r]) => { const m = skinMesh(cone(r), this.material, parent); m.add(new THREE.Mesh(lit(r), glowMat)); return m; });
+    this.t = Math.random();
+    this.hitParts = [[p.head, 'head'], [p.arm, 'head'], [p.torso, 'torso']];
+    for (const [mesh, part] of this.hitParts) mesh.userData = { ...owner, part };
+  }
+  setStride() {
+    const k = 1 - (performance.now() / 470 + this.t) % 1;
+    this.cones[0].scale.setScalar(1 + 0.13 * k * k);
+    this.cones[1].scale.setScalar(1 + 0.1 * (1 - k) ** 2);
+  }
   flash(r, g, b) { this.material.emissive.setRGB(r, g, b); }
 }
 

@@ -13,12 +13,14 @@ export const ZOMBIES = {
   bomber: { label: 'Bomber', hp: 60, hpRound: 10, speed: 126, top: 196, damage: 60, range: 66, cd: 0.9, windup: 0.45, score: 22 },
   summoner: { label: 'Necromancer', hp: 240, hpRound: 34, speed: 72, top: 112, damage: 20, range: 600, cd: 3.4, windup: 0.6, score: 45 },
   titan: { label: 'Titan', hp: 1900, hpRound: 0, speed: 118, top: 165, damage: 42, range: 150, cd: 2.2, windup: 0.85, score: 250 },
+  boss: { label: 'DJ Rigor', hp: 8200, hpRound: 0, speed: 96, top: 128, damage: 30, range: 0, cd: 9, windup: 0.5, score: 600 },
+  speaker: { label: 'Speaker', hp: 720, hpRound: 0, speed: 0, top: 0, damage: 0, range: 0, cd: 9, windup: 0, score: 60 },
 };
 const FULL_PACE = 14;        // round by which they run as fast as they ever will
 const HARDENING = 1.08;      // from round 10 on, health grows by this factor per round
 
 export const DIFFICULTIES = {
-  easy: { label: 'Easy', blurb: 'Start with the AK. Slower, weaker infected.', hp: 0.8, damage: 0.65, speed: 0.9, count: 0.85, cash: 800, armor: 100, guns: ['usp', 'ak'] },
+  easy: { label: 'Easy', blurb: 'Start with the AK. Slower, weaker infected.', hp: 0.8, boss: 0.55, damage: 0.65, speed: 0.9, count: 0.85, cash: 800, armor: 100, guns: ['usp', 'ak'] },
   normal: { label: 'Normal', blurb: 'Start with a pistol and money for the first gun.', hp: 1, damage: 1, speed: 1, count: 1, cash: 1200, armor: 100, guns: ['usp'] },
   hard: { label: 'Hard', blurb: 'More of them, faster and tougher. Bring friends.', hp: 1.2, damage: 1.3, speed: 1.05, count: 1.2, cash: 1000, armor: 50, guns: ['usp'] },
 };
@@ -26,6 +28,7 @@ export const DEFAULT_DIFFICULTY = 'normal';
 
 export function zombieHealth(type, round, squad = 1) {
   const z = ZOMBIES[type];
+  if (type === 'boss' || type === 'speaker') return z.hp * (round / 10) ** 1.35 * (1 + 0.6 * (squad - 1));
   if (type === 'titan') return z.hp * (round / 5) ** 1.3 * (1 + 0.6 * (squad - 1));
   return (z.hp + z.hpRound * (Math.min(round, 10) - 1)) * HARDENING ** Math.max(0, round - 10) * (1 + 0.1 * (squad - 1));
 }
@@ -36,14 +39,33 @@ export function zombiePace(type, round) {
 // The first rounds, fought with a pistol, forgive more.
 export const zombieDamage = (type, round) => ZOMBIES[type].damage * (round < 5 ? 0.6 + 0.12 * (round - 1) : 1.08 + 0.035 * Math.min(round - 5, 12));
 
-// Every fifth round brings a Titan, and two rounds before that a pack of runners.
+// Every tenth round is the boss's, every other fifth a Titan's, and two rounds before that comes a
+// pack of runners.
 export const ROUND_KINDS = {
   normal: { title: null },
   rush: { title: 'RUNNER RUSH!', count: 0.9, hp: 0.8, pace: 1.06, spawn: 0.6 },
   titan: { title: 'TITAN!', count: 0.55 },
+  boss: { title: 'DJ RIGOR!', count: 0.3, spawn: 2.2 },
 };
-export const roundKind = (round) => (round % 5 === 0 ? 'titan' : round % 5 === 3 ? 'rush' : 'normal');
-export const titansIn = (round) => (round % 5 ? 0 : Math.min(3, Math.ceil(round / 10)));
+export const roundKind = (round) => (round % 10 === 0 ? 'boss' : round % 5 === 0 ? 'titan' : round % 5 === 3 ? 'rush' : 'normal');
+export const titansIn = (round) => (roundKind(round) === 'titan' ? Math.min(3, Math.ceil(round / 10)) : 0);
+
+// DJ Rigor's numbers, in seconds and units; what he does with them is in host/boss.js.
+export const BOSS = {
+  BEAT: 0.47,                                      // 128 beats per minute
+  RING_SPEED: 430, RING_REACH: 1150, RING_JUMP: 12, // feet higher than this clear a ring
+  SPOT_RADIUS: 115, SPOT_TIME: 1.15,
+  STUN: 4, STUN_DAMAGE: 1.5,                       // once his speakers are gone
+};
+
+// Most rounds come in waves, each bigger than the one before, with a moment to breathe between them.
+export const WAVE_REST = 4;
+export function wavesOf(round, count) {
+  const kind = roundKind(round), n = kind === 'rush' || kind === 'boss' || round < 3 ? 1 : kind === 'titan' || round < 8 ? 2 : 3;
+  const share = [1, 1.3, 1.6].slice(0, n), sum = share.reduce((a, b) => a + b, 0), waves = share.map(s => Math.floor(count * s / sum));
+  waves[n - 1] += count - waves.reduce((a, b) => a + b, 0);
+  return waves;
+}
 
 export function roundSize(round, squad = 1) {
   const n = (5 + 2.6 * round + 0.24 * round * round) * (ROUND_KINDS[roundKind(round)].count ?? 1);
@@ -84,7 +106,17 @@ export function pickZombie(round, alive, rng = Math.random) {
 }
 
 // ---------------- money ----------------
-export const CASH = { hit: 6, killMul: 2.5, headshot: 1.5, titan: 1000, repair: 10, repairStep: 20, repairMax: 200 };
+export const CASH = { hit: 6, killMul: 2.5, headshot: 1.5, titan: 1000, boss: 2500, repair: 10, repairStep: 20, repairMax: 200 };
+
+// Paid out when a round is over. `test` gets the player's figures for the round (see stats() in
+// host/zombieGame.js); the first one is for everybody who is still on their feet.
+export const BONUSES = [
+  { label: 'ROUND CLEAR', cash: (r) => 100 + 20 * r.round, test: () => true },
+  { label: 'UNTOUCHED', cash: () => 400, test: (r) => r.taken < 1 && r.kills > 0 },
+  { label: 'HEADHUNTER', cash: () => 300, test: (r) => r.kills >= 5 && r.heads >= r.kills * 0.4 },
+  { label: 'SHARPSHOOTER', cash: () => 200, test: (r) => r.shots >= 15 && r.hits >= r.shots * 0.75 },
+  { label: 'QUICK WORK', cash: () => 250, test: (r) => r.time < r.par },
+];
 
 // Perks last the whole match; Second Wind is used up when it saves you.
 export const PERKS = {
@@ -110,6 +142,8 @@ export const SHOP = {
   m4: { kind: 'gun', label: 'M4A4', price: 2000, refill: 600 },
   awp: { kind: 'gun', label: 'AWP', price: 3000, refill: 900 },
   m249: { kind: 'gun', label: 'M249', price: 4500, refill: 1400 },
+  sawed: { kind: 'gun', label: 'Sawed-Off', price: 1300, refill: 400 },
+  p90: { kind: 'gun', label: 'P90', price: 2400, refill: 700 },
   armor: { kind: 'armor', label: 'Kevlar + Helmet', price: 800 },
   box: { kind: 'box', label: 'Mystery Box', price: 1000 },
   forge: { kind: 'forge', label: 'Weapon Forge' },
@@ -118,7 +152,9 @@ export const SHOP = {
   legs: { kind: 'perk', label: 'Light Feet: run faster', price: 1500 },
   wind: { kind: 'perk', label: 'Second Wind: get up once', price: 1500 },
 };
-export const BOX_POOL = ['ak', 'm4', 'awp', 'nova', 'deagle', 'mp9', 'm249'];
+// The Thumper and the Zapper come out of the box only, the Bass Cannon only from DJ Rigor.
+export const BOX_POOL = ['ak', 'm4', 'awp', 'nova', 'deagle', 'mp9', 'm249', 'sawed', 'p90', 'thumper', 'thumper', 'zapper', 'zapper'];
+export const TROPHY = 'bass';
 export const SHOP_RADIUS = 105;      // how close (x/z) you must stand
 export const SHOP_Y_TOLERANCE = 110; // and roughly on the same floor
 

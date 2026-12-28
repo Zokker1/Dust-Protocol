@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { clamp, lerp, mulberry32 } from './utils.js';
 import { spareAmmo } from './zombieRules.js';
 import { WEAPON_STATS } from './weaponStats.js';
-import { buildViewGun } from './gunModels.js';
+import { buildViewGun, gunMaterials } from './gunModels.js';
 
 // Deterministic spray pattern: climbs vertically for `climbShots`, then snakes
 // left/right — same shape every spray, like CS. Values are radians (cumulative).
@@ -123,6 +123,54 @@ export const WEAPONS = {
       muzzle: [0, 0.5, -25], aim: [3.25, -11], zoom: 0.74,
     },
   },
+  p90: {
+    id: 'p90', ...WEAPON_STATS.p90, name: 'P90', slot: 1, mag: 50, reserve: 100, auto: true,
+    reloadT: 2.8, speed: 235, price: 2350, kick: 0.0055,
+    inacc: 0.0022, moveInaccMul: 4.5, sprayInacc: 0.0035,
+    pattern: genPattern(71, 50, 0.075, 0.045, 9),
+    vm: {
+      pos: [6.9, -6.5, -12.5], rot: [0, 0, 0],
+      muzzle: [0, 0.2, -10.2], aim: [3.85, -10], zoom: 0.78,
+    },
+  },
+  sawed: {
+    id: 'sawed', ...WEAPON_STATS.sawed, name: 'Sawed-Off', slot: 1, pelletSpread: 0.085,
+    mag: 2, reserve: 24, pack: 8, reloadT: 1.9, speed: 240, price: 1050,
+    kick: 0.075, inacc: 0.012, moveInaccMul: 4, sprayInacc: 0,
+    pattern: genPattern(33, 1, 0, 0, 1),
+    vm: {
+      pos: [7.2, -6.6, -13], rot: [0, 0, 0],
+      muzzle: [0, 0.6, -14.2], aim: [1.9, -10.5], zoom: 0.88,
+    },
+  },
+  // ---- zombies only ----
+  thumper: { // lobs shells that go off on whatever they touch
+    id: 'thumper', ...WEAPON_STATS.thumper, name: 'Thumper', slot: 1, mag: 6, reserve: 12,
+    reloadT: 3.2, speed: 215, kick: 0.045, inacc: 0.004, moveInaccMul: 3, sprayInacc: 0,
+    pattern: genPattern(35, 1, 0, 0, 1),
+    vm: {
+      pos: [7.4, -6.9, -14], rot: [0, 0, 0],
+      muzzle: [0, 0.5, -16.2], aim: [3.3, -10.5], zoom: 0.84,
+    },
+  },
+  zapper: { // its lightning jumps from one zombie to the next
+    id: 'zapper', ...WEAPON_STATS.zapper, name: 'Zapper', slot: 1, mag: 20, reserve: 40, auto: true, bolt: true, suppressed: true,
+    reloadT: 2.6, speed: 230, kick: 0.012, inacc: 0.002, moveInaccMul: 4, sprayInacc: 0.004,
+    pattern: genPattern(37, 20, 0.05, 0.03, 8),
+    vm: {
+      pos: [7, -6.6, -13], rot: [0, 0, 0],
+      muzzle: [0, 0.5, -13.6], aim: [3.7, -10.5], zoom: 0.8,
+    },
+  },
+  bass: { // DJ Rigor's own: throws back everything in front of it
+    id: 'bass', ...WEAPON_STATS.bass, name: 'Bass Cannon', slot: 4, mag: 4, reserve: 8,
+    reloadT: 3, speed: 210, kick: 0.07, inacc: 0, moveInaccMul: 1, sprayInacc: 0, suppressed: true,
+    pattern: genPattern(39, 1, 0, 0, 1),
+    vm: {
+      pos: [7.6, -7.2, -14], rot: [0, 0, 0],
+      muzzle: [0, 0.4, -8.8], aim: [3.6, -11], zoom: 0.9,
+    },
+  },
 };
 
 function buildViewmodel(def, tex) {
@@ -178,6 +226,24 @@ export class Arsenal {
     this.giveDefaultLoadout();
   }
 
+  // Colours of the player's own guns. Anything with a colour gets the main one, the greys the other,
+  // each as light or dark as it was. (Glowing parts, hands and glass stay as they are.)
+  paint({ main, second }) {
+    const { metal, poly, wood } = gunMaterials(), c = new THREE.Color(), to = new THREE.Color(), was = {}, now = {};
+    for (const m of Object.values(this.models)) m.group.traverse(o => {
+      if (!o.isMesh || ![metal, poly, wood].includes(o.material)) return;
+      const attr = o.geometry.attributes.color, plain = o.geometry.userData.plain ??= attr.array.slice();
+      attr.array.set(plain);
+      if (main) for (let i = 0; i < attr.count; i++) {
+        c.setRGB(attr.getX(i), attr.getY(i), attr.getZ(i)).getHSL(was);
+        to.setHex(was.s > 0.34 ? main : second).getHSL(now);
+        c.setHSL(now.h, now.s, clamp(now.l * (was.s > 0.34 ? 0.55 + was.l * 0.9 : 0.35 + was.l * 1.5), 0.02, 0.97));
+        attr.setXYZ(i, c.r, c.g, c.b);
+      }
+      attr.needsUpdate = true;
+    });
+  }
+
   giveDefaultLoadout() {
     this.owned = {};
     this.give('knife', true);
@@ -209,7 +275,7 @@ export class Arsenal {
   addMags(n, only = null) {
     for (const id in this.owned) {
       if (WEAPONS[id].melee || (only && id !== only)) continue;
-      this.owned[id].reserve = Math.min(this.spare(id), this.owned[id].reserve + WEAPONS[id].mag * n);
+      this.owned[id].reserve = Math.min(this.spare(id), this.owned[id].reserve + (WEAPONS[id].pack ?? WEAPONS[id].mag) * n);
     }
   }
 
@@ -259,10 +325,9 @@ export class Arsenal {
   }
 
   cycle(dir) {
-    const order = [1, 2, 3];
     const cur = this.def.slot;
-    for (let i = 1; i <= 3; i++) {
-      const slot = order[(order.indexOf(cur) + dir * i + 9) % 3];
+    for (let i = 1; i <= 4; i++) {
+      const slot = (cur - 1 + dir * i + 16) % 4 + 1;
       const id = this.slotWeapon(slot);
       if (id) { this.equip(id); return; }
     }
@@ -361,7 +426,9 @@ export class Arsenal {
     if (wall) muzzlePos.copy(origin).addScaledVector(reach, Math.max(1, wall.t - 2));
     if (this.game.online) this.game.net.sendFire(def, origin, dir, muzzlePos);
 
-    const pellets = def.pellets || 1;
+    const pellets = def.blast || def.cone ? 0 : def.pellets || 1; // those two do not shoot bullets
+    if (def.blast) this.game.grenades.launch(muzzlePos, dir);
+    if (def.cone) this.game.hazards.blare(muzzlePos, dir, def.cone.reach);
     const spread = def.pelletSpread ?? 0;
     for (let i = 0; i < pellets; i++) {
       const pelletDir = dir.clone();
@@ -383,7 +450,7 @@ export class Arsenal {
     if (!def.suppressed) this.game.effects.muzzleFlash(muzzlePos, def.zoom ? 1.5 : def.pellets ? 1.35 : 1, VIEW_LAYER);
     const sp = new THREE.Vector3();
     this.model.shellPort.getWorldPosition(sp);
-    this.game.effects.shell(sp, player.rightDir());
+    if (!def.zombies && def.id !== 'sawed') this.game.effects.shell(sp, player.rightDir());
     this.game.audio.play('shot_' + def.id);
     this.game.hud.refreshAmmo();
 

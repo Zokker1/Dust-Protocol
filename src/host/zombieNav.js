@@ -1,9 +1,9 @@
-// How zombies get around, worked out from the solids of a map (see src/maps). The map becomes a
+// How zombies get around, worked out from the solids of a map (see maps). The map becomes a
 // 20u grid with a node on every surface a zombie can stand on, so stairs, upper floors, crates and
 // containers need no special care. Each target gets a distance field that every zombie chasing it
 // can follow: the horde walks around walls, through doorways and up the stairs instead of piling
 // up against whatever is between it and the player.
-import { BOUNDS } from './src/maps/builder.js';
+import { BOUNDS } from '../maps/builder.js';
 
 const CELL = 20, X0 = BOUNDS.x1, Z0 = BOUNDS.z1, W = (BOUNDS.x2 - X0) / CELL, H = (BOUNDS.z2 - Z0) / CELL;
 const BODY = 20;             // radius kept clear of walls
@@ -168,7 +168,7 @@ export function createZombieNav(solids) {
   function clearLine(a, b) {
     if (Math.abs(a.y - b.y) > CLIMB) return false;
     const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
-    for (const o of boxes) if (o.y0 < hi + 40 && o.y1 > lo + CLIMB && crosses(a, b, o, SIGHT_PAD)) return false;
+    for (const o of boxes) if (o.y0 < hi + TALL && o.y1 > lo + CLIMB && crosses(a, b, o, SIGHT_PAD)) return false; // the same boxes that pushOut stops at
     const len = Math.hypot(b.x - a.x, b.z - a.z), n = Math.ceil(len / 24);
     if (hi > STEP * 2) {
       let y = a.y;

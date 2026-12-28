@@ -269,6 +269,91 @@ const GUNS = {
     k.box('poly', 0xe8432f, [3.6, 3.8, 5], [-0.7, -3.4, -1.2], { bev: 0.35 });
     k.box('poly', 0x8f2a2a, [3.7, 0.5, 5.1], [-0.7, -2, -1.2], { bev: 0.1 }).box('poly', 0x8f2a2a, [3.7, 0.5, 5.1], [-0.7, -4.8, -1.2], { bev: 0.1 });
   },
+
+  p90(k) {
+    k.box('poly', SKY, [2, 3, 13], [0, -0.2, 1], { bev: 0.7, seg: 2 });
+    k.box('poly', POLY, [2.1, 1.5, 8], [0, -1.7, 3.8], { bev: 0.5, seg: 2 });
+    k.box('poly', POLY, [1.5, 3.4, 1.9], [0, -2.9, 0.9], { r: [0.1, 0, 0], bev: 0.45, seg: 2 });
+    k.box('poly', POLY, [1.5, 1.9, 2], [0, -1.9, -3.5], { r: [-0.4, 0, 0], bev: 0.4 }); // for the left hand
+    triggerGuard(k, -1.3, -1.4, 2.4);
+    k.cyl('metal', BLUED, 0.5, 4.4, [0, 0.2, -7.4]).cyl('metal', BLACK, 0.68, 1.5, [0, 0.2, -9.4], { seg: 14 }).cyl('glass', 0x140e1e, 0.4, 0.06, [0, 0.2, -10.18]);
+    k.box('metal', BLACK, [0.9, 0.5, 5.4], [0, 2.7, -1.8], { bev: 0.12 }).cyl('metal', BLACK, 0.75, 3.4, [0, 3.7, -1.8], { seg: 16 });
+    k.cyl('lens', 0x7fa8ff, 0.6, 0.08, [0, 3.7, -0.08], { seg: 16 }).box('glow', 0xff5040, [0.16, 0.16, 0.1], [0, 3.7, -3.4], { bev: 0 });
+    k.box('poly', 0x2a2e48, [2, 3.4, 0.7], [0, -0.5, 7.7], { bev: 0.2 });
+    k.node('action');
+    k.box('metal', STEEL, [0.4, 0.5, 1], [1.1, 0.6, -2.6], { bev: 0.1 });
+    k.node('mag'); // lies on top, rounds showing
+    k.box('poly', GOLD, [1.5, 0.8, 10.4], [0, 1.7, 2.2], { bev: 0.25 });
+    for (let i = 0; i < 9; i++) k.cyl('brass', 0xffd060, 0.22, 1.56, [0, 1.86, -2.2 + i * 1.05], { axis: 'x', seg: 8 });
+  },
+
+  sawed(k) {
+    for (const x of [-0.72, 0.72]) k.cyl('metal', BLUED, 0.7, 11.6, [x, 0.6, -8.3], { seg: 16 }).cyl('glass', 0x140e1e, 0.52, 0.06, [x, 0.6, -14.12], { seg: 16 });
+    k.box('metal', BLACK, [0.5, 0.35, 11], [0, 1.25, -8.2], { bev: 0.08 }).cyl('glow', 0xffa038, 0.2, 0.4, [0, 1.6, -13.4], { seg: 8 });
+    k.box('metal', STEEL, [2.7, 2.6, 5], [0, 0, -0.4], { bev: 0.4, seg: 2 });
+    for (const x of [-1.36, 1.36]) k.box('metal', GOLD, [0.1, 1.3, 3], [x, 0.1, -0.5], { bev: 0 });
+    for (const x of [-0.7, 0.7]) k.box('metal', BLACK, [0.5, 1.2, 0.7], [x, 1.5, 1.9], { r: [0.5, 0, 0], bev: 0.12 }); // hammers
+    triggerGuard(k, 1.8, -1.1, 3);
+    k.box('wood', WALNUT, [1.8, 4.6, 2.5], [0, -2, 4], { r: [0.75, 0, 0], bev: 0.6, seg: 2 });
+    k.box('metal', GOLD, [1.9, 0.5, 2.6], [0, -3.6, 5.6], { r: [0.75, 0, 0], bev: 0.15 });
+    k.node('action');
+    k.box('wood', WALNUT, [2.5, 1.7, 5.4], [0, -0.55, -6.6], { bev: 0.6, seg: 2 });
+    k.node('mag');
+    for (const x of [-0.72, 0.72]) k.cyl('shell', 0xf2453a, 0.55, 1.5, [x, 0.6, 1.7], { seg: 12 }).cyl('brass', 0xffd060, 0.6, 0.3, [x, 0.6, 2.5], { seg: 12 });
+  },
+
+  thumper(k) { // a revolver for grenades
+    k.cyl('metal', BLUED, 1.5, 9, [0, 0.5, -11.5], { seg: 18 }).cyl('metal', ORANGE, 1.74, 1.3, [0, 0.5, -15.4], { seg: 18 }).cyl('glass', 0x140e1e, 1.25, 0.06, [0, 0.5, -16.08], { seg: 18 });
+    k.box('metal', BLACK, [1.3, 1, 10], [0, 2.7, -1.6], { bev: 0.3 });
+    k.box('metal', BLACK, [1.8, 3.8, 1.2], [0, 0.5, 2.4], { bev: 0.3 }).box('metal', BLACK, [1.8, 3.8, 1], [0, 0.5, -6.6], { bev: 0.3 });
+    for (const [x, z] of [[-0.45, 2.4], [0.45, 2.4], [0, -6.8]]) k.box('metal', BLACK, [0.3, 0.9, 0.4], [x, 3.4, z], { bev: 0.06 });
+    k.box('glow', 0xffa038, [0.2, 0.3, 0.1], [0, 3.7, -6.55], { bev: 0 });
+    triggerGuard(k, 2.6, -1.5, 3);
+    k.box('poly', POLY, [1.6, 4, 2.2], [0, -3, 5], { r: [0.3, 0, 0], bev: 0.45, seg: 2 });
+    k.box('poly', OLIVE, [1.8, 2.6, 7], [0, -0.2, 7.4], { bev: 0.45, seg: 2 }).box('poly', 0x2a2e48, [1.9, 4, 0.8], [0, -0.7, 11], { bev: 0.25 });
+    k.box('poly', OLIVE, [2, 1.6, 5], [0, -1.6, -9.8], { bev: 0.5, seg: 2 });
+    k.node('action');
+    k.box('metal', STEEL, [0.5, 1.2, 0.6], [0, 2.6, 3.2], { r: [0.4, 0, 0], bev: 0.1 });
+    k.node('mag');
+    k.cyl('metal', OLIVE, 2.7, 6.6, [0, -0.1, -2.1], { seg: 20 });
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3;
+      k.cyl('metal', BLACK, 0.5, 6.7, [Math.cos(a) * 2.6, -0.1 + Math.sin(a) * 2.6, -2.1], { seg: 8 }).cyl('shell', GOLD, 0.72, 0.3, [Math.cos(a + 0.52) * 1.7, -0.1 + Math.sin(a + 0.52) * 1.7, 1.25], { seg: 12 });
+    }
+  },
+
+  zapper(k) { // straight out of a science-fiction comic
+    k.box('metal', TEAL, [2.6, 3, 8.4], [0, 0.4, 0.2], { bev: 1.1, seg: 3 });
+    for (let i = 0; i < 4; i++) k.cyl('metal', GOLD, 1.95 - i * 0.3, 0.7, [0, 0.5, -5 - i * 1.9], { seg: 22 });
+    k.cyl('glow', 0x8ff0ff, 0.55, 8.8, [0, 0.5, -8], { seg: 12 }).add('glow', 0xd6fbff, new THREE.SphereGeometry(1.05, 14, 10), [0, 0.5, -12.6]);
+    k.box('metal', PINK, [0.45, 2.6, 4], [0, 2.4, 1.4], { r: [-0.35, 0, 0], bev: 0.18 });
+    for (const x of [-1.4, 1.4]) k.box('metal', PINK, [0.4, 1.4, 4], [x, 0.4, 2.4], { r: [0, x * 0.12, 0], bev: 0.15 }).cyl('glow', 0xfff06a, 0.55, 0.3, [x * 0.95, 0.6, -1.6], { axis: 'x', seg: 14 });
+    triggerGuard(k, 0.9, -1.1, 2.8);
+    k.box('poly', PINK, [1.7, 4.2, 2.3], [0, -2.8, 3.6], { r: [0.25, 0, 0], bev: 0.5, seg: 2 });
+    k.box('poly', POLY, [1.6, 1.5, 4], [0, -1.5, -5.2], { bev: 0.5, seg: 2 });
+    k.node('action');
+    k.box('metal', STEEL, [0.8, 0.4, 1.4], [0, 2, 3.8], { bev: 0.1 });
+    k.node('mag');
+    k.cyl('glow', 0x8ff0ff, 0.75, 2.6, [0, -2.3, -1.3], { axis: 'y', seg: 12 }).cyl('metal', BLACK, 1, 0.6, [0, -3.8, -1.3], { axis: 'y', seg: 14 }).cyl('metal', BLACK, 1, 0.5, [0, -1.1, -1.3], { axis: 'y', seg: 14 });
+  },
+
+  bass(k) { // half boombox, half cannon
+    const VIOLET = 0x6a3ac0, NIGHT = 0x2a1650;
+    k.box('poly', VIOLET, [5.4, 4.8, 9], [0, 0.2, -2.4], { bev: 0.8, seg: 3 });
+    k.cyl('metal', GOLD, 2.5, 1.4, [0, 0.4, -7.6], { r2: 3.3, seg: 28 }).cyl('poly', NIGHT, 2.7, 0.3, [0, 0.4, -8.35], { seg: 28 }).cyl('metal', GOLD, 1.5, 0.3, [0, 0.4, -8.5], { seg: 22 }).cyl('glow', 0xff5fd0, 1, 0.3, [0, 0.4, -8.66], { seg: 18 });
+    k.box('poly', NIGHT, [4.2, 0.5, 5.6], [0, 2.6, -2.2], { bev: 0.15 });
+    for (let i = 0; i < 5; i++) k.box('glow', [0x7de8ff, 0x6fd050, 0xffd02e, 0xff8a2e, 0xff5fd0][i], [0.55, 0.25, 1.4 + ((i * 7) % 4) * 0.9], [-1.6 + i * 0.8, 2.92, -0.2 - (1.4 + ((i * 7) % 4) * 0.9) / 2], { bev: 0 });
+    for (const x of [-2.4, 2.4]) k.limb('metal', STEEL, [x, 2.4, -5.4], [x, 4, -4.4], 0.28, 0.28, 8).limb('metal', STEEL, [x, 2.4, 1], [x, 4, 0], 0.28, 0.28, 8);
+    k.limb('metal', STEEL, [-2.4, 4, -4.4], [2.4, 4, -4.4], 0.3, 0.3, 8);
+    triggerGuard(k, 2.4, -1.9, 3);
+    k.box('poly', POLY, [1.7, 4.2, 2.3], [0, -3.6, 4.6], { r: [0.25, 0, 0], bev: 0.5, seg: 2 });
+    k.box('poly', NIGHT, [2.6, 2.4, 6], [0, -0.2, 5], { bev: 0.6, seg: 2 });
+    k.node('action');
+    k.cyl('metal', BRIGHT, 0.7, 0.5, [2.9, 1, -1], { axis: 'x', seg: 14 });
+    k.node('mag'); // a cassette
+    k.box('poly', 0xf4f7ff, [0.7, 2.6, 4], [-2.9, 0.2, -2.4], { bev: 0.2 });
+    for (const z of [-3.4, -1.4]) k.cyl('metal', PINK, 0.55, 0.8, [-2.95, 0.2, z], { axis: 'x', seg: 12 });
+  },
 };
 
 // Hand positions: right = grip hand, left = support hand, each [x, y, z] plus where the sleeve goes.
@@ -282,6 +367,11 @@ const HANDS = {
   awp: { right: [0, -2.8, 5.8], left: [0, -1.8, -9] },
   mp9: { right: [0, -2.4, 3.9], left: [0, -2.4, -4.6] },
   m249: { right: [0, -3.2, 5.1], left: [0, -2.1, -9.4] },
+  p90: { right: [0, -3, 1.2], left: [0, -2.4, -3.2] },
+  sawed: { right: [0, -2.4, 4.6], left: [0, -1.5, -6.8], leftOnAction: true },
+  thumper: { right: [0, -2.9, 5.2], left: [0, -2.5, -9.6] },
+  zapper: { right: [0, -2.6, 3.8], left: [0, -2.3, -5] },
+  bass: { right: [0, -3.4, 4.8], left: [0, -2.6, -4.6] },
 };
 
 // A gloved fist and forearm. side: 1 = right hand, -1 = left.

@@ -143,7 +143,7 @@ export default {
   shops: [ // [item, x, y, z]; prices are in zombieRules.js
     ['m4', 240, 0, 648], ['mp9', -300, 0, 770], ['armor', -300, 0, 648], ['nova', -300, 0, 1000],
     ['deagle', 122, 0, 870], ['awp', -250, 200, 662], ['m249', -150, 200, 700], ['box', 0, 0, 985],
-    ['ak', 540, 0, -585], ['forge', 1300, 64, -120],
+    ['ak', 540, 0, -585], ['forge', 1300, 64, -120], ['sawed', -600, 0, 700], ['p90', 740, 0, 700],
     ['vigor', -925, 0, 560], ['hands', 1300, 0, 540], ['legs', -200, 0, -500], ['wind', 420, 0, 840],
   ],
   barricades: [ // each fills a doorway of the outpost until it is torn down

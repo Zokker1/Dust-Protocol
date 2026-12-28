@@ -22,6 +22,11 @@ const ICONS = {
   molotov: '<rect x="29.5" y="7" width="5" height="5"/><rect x="26" y="11" width="12" height="12" rx="2"/><path d="M32 0c4 3 2 5 1 7h-3c-2-2-1-4 2-7z"/>',
   mp9: '<rect x="10" y="9" width="22" height="6"/><rect x="32" y="10.5" width="11" height="2.6"/><polygon points="16,15 22,15 20,22 14,22"/><rect x="24" y="15" width="3.4" height="6"/><rect x="5" y="9.5" width="6" height="2.4"/>',
   m249: '<rect x="4" y="8.5" width="40" height="6"/><rect x="44" y="10" width="16" height="2.6"/><rect x="18" y="14.5" width="13" height="8"/><polygon points="13,14.5 19,14.5 17,21 11,21"/><rect x="2" y="11" width="6" height="6"/>',
+  p90: '<path d="M8 9h34l3 3v4H26l-3 5h-5l1-5h-4l-2 3H8z"/><rect x="45" y="11" width="8" height="3"/><rect x="14" y="6" width="22" height="2.4"/>',
+  sawed: '<rect x="20" y="7" width="34" height="3.4"/><rect x="20" y="11" width="34" height="3.4"/><path d="M8 20l8-13h6v8h-4l-6 7z"/><rect x="28" y="15" width="13" height="3.6"/>',
+  thumper: '<rect x="36" y="8" width="20" height="7"/><circle cx="29" cy="12" r="8"/><path d="M4 9h18v5h-5l-2 8h-5l1-7H4z"/>',
+  zapper: '<path d="M10 8h18l4 2v5h-9l-2 7h-6l1-7h-6z"/><rect x="33" y="7" width="3" height="11"/><rect x="38" y="8" width="3" height="9"/><rect x="43" y="9" width="3" height="7"/><circle cx="51" cy="12.5" r="3.4"/>',
+  bass: '<path d="M8 7h28v12h-6l-2 4h-5l1-4H8z"/><path d="M38 9l14-5v18l-14-5z"/><rect x="12" y="2.5" width="20" height="2.6"/><rect x="12" y="3" width="2.4" height="5"/><rect x="29.6" y="3" width="2.4" height="5"/>',
 };
 const HS_ICON = '<svg viewBox="0 0 24 24" class="hs"><circle cx="12" cy="12" r="6" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="1.8"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5" stroke="currentColor" stroke-width="2.2"/></svg>';
 
@@ -39,6 +44,9 @@ const ZOMBIE_TIPS = [
   'Repairing a barricade pays, and buys time.',
   'Upgrade the gun you like at the forge. Later zombies are too tough for a plain one.',
   'Keep moving. A corner is a grave.',
+  'DJ Rigor comes every tenth round. Jump over his rings, run out of his spotlights.',
+  'While DJ Rigor hides, nothing hurts him. Find his three speakers and smash them.',
+  'Finish a round without a scratch and you get paid for it.',
 ];
 const DEATH_TIPS = [
   'Counter-strafe: tap the opposite key to stop instantly and shoot accurately.',
@@ -129,7 +137,32 @@ export class HUD {
     this.el('boss').classList.toggle('hidden', !boss);
     if (!boss) return;
     this.el('bossName').textContent = boss.name;
+    this.el('boss').classList.toggle('shield', !!boss.shield);
     this.el('bossBar').style.transform = `scaleX(${clamp(boss.left, 0, 1).toFixed(3)})`;
+  }
+
+  // What the round came to, next to the crosshair while there is nothing to shoot at.
+  showReport(r) {
+    const pct = (n, of) => (of ? `${Math.round(n / of * 100)}%` : '-');
+    const row = (label, value) => `<div><span>${label}</span><b>${value}</b></div>`;
+    this.el('report').innerHTML = `<h3>ROUND ${r.round}</h3>${row('Knockouts', r.kills)}${row('Headshots', pct(r.heads, r.kills))}${row('Accuracy', pct(r.hits, r.shots))}${row('Time', fmtTime(r.time))}`
+      + `<hr>${r.bonuses.map(b => `<div class="bonus"><span>${b.label}</span><b>+$${b.cash}</b></div>`).join('')}<p id="reportReady"><kbd>X</kbd> Next round now</p>`;
+    this.el('report').classList.remove('hidden');
+  }
+  readyReport() { const p = this.el('reportReady'); if (p) p.textContent = 'Ready!'; }
+  hideReport() { this.el('report').classList.add('hidden'); }
+
+  // Good news that can wait its turn.
+  toast(title, text) {
+    (this.toasts ??= []).push([title, text]);
+    if (this.toasts.length === 1) this._toast();
+  }
+  _toast() {
+    const el = this.el('toast'), [title, text] = this.toasts[0];
+    el.innerHTML = `<b>${title}</b>${escapeHtml(text)}`;
+    this._pop(el);
+    this.game.audio.play('streak');
+    setTimeout(() => { this.toasts.shift(); if (this.toasts.length) this._toast(); }, 3300);
   }
 
   // ---------- crosshair ----------
@@ -421,8 +454,8 @@ export class HUD {
     if (game.matchMode === 'zombies') {
       for (const z of game.zombies.zombies.values()) {
         if (!z.alive || z.type === 'stalker') continue;
-        const col = z.type === 'titan' ? '#ff2f5a' : z.type === 'brute' ? '#d14a2a' : z.type === 'bomber' ? '#ff7a10' : z.type === 'summoner' ? '#b060ff' : '#7bd64a';
-        drawBlip(z.pos.x, z.pos.z, 0, col, z.type === 'titan' ? 8 : 4.6);
+        const col = z.type === 'boss' || z.type === 'speaker' ? '#ff3fb4' : z.type === 'titan' ? '#ff2f5a' : z.type === 'brute' ? '#d14a2a' : z.type === 'bomber' ? '#ff7a10' : z.type === 'summoner' ? '#b060ff' : '#7bd64a';
+        drawBlip(z.pos.x, z.pos.z, 0, col, z.type === 'titan' || z.type === 'boss' ? 8 : z.type === 'speaker' ? 7 : 4.6);
       }
     }
 
@@ -518,9 +551,10 @@ export class HUD {
   buildBuyMenu() {
     const cats = [
       ['PISTOLS', ['usp', 'deagle']],
-      ['SMG', ['mp9']],
+      ['SMG', ['mp9', 'p90']],
       ['RIFLES', ['ak', 'm4']],
-      ['HEAVY', ['nova', 'm249']],
+      ['SHOTGUNS', ['nova', 'sawed']],
+      ['HEAVY', ['m249']],
       ['SNIPER', ['awp']],
       ['GEAR', ['armor']],
     ];
@@ -532,8 +566,8 @@ export class HUD {
         const icon = isArmor
           ? '<svg viewBox="0 0 64 24" class="wicon"><path d="M32 2l12 4v7c0 6-5 9-12 11-7-2-12-5-12-11V6z"/></svg>'
           : weaponIcon(id);
-        return `<button class="buy-item" data-id="${id}" data-key="${key}">
-          <span class="bkey">${key++}</span>${icon}
+        return `<button class="buy-item" data-id="${id}" data-key="${key++}">
+          ${key <= 10 ? `<span class="bkey">${key - 1}</span>` : ''}${icon}
           <span class="bname">${name}</span>
         </button>`;
       }).join('');

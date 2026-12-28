@@ -1,9 +1,33 @@
-// WebSocket client for online deathmatch.
+// The client's side of a match: over a WebSocket to the server, or, playing Zombie Co-op alone, to a
+// match that runs right here in the browser.
 import * as THREE from 'three';
 import { DROPS } from './powerups.js';
 import { ZOMBIE_STYLE } from './characters.js';
 import { GOO } from './effects.js';
 import { ROUND_MAGS } from './zombieRules.js';
+import { createMatch } from './host/match.js';
+
+// Takes the place of a WebSocket. Messages arrive one at a time and never in the middle of something
+// else, just like they do over a network.
+class LocalLink {
+  constructor() {
+    this.match = createMatch();
+    this.readyState = 1;
+    const { port1, port2 } = new MessageChannel();
+    this.out = port1;
+    this.in = port2;
+    port2.onmessage = (ev) => { if (this.readyState === 1) this.onmessage?.(ev); };
+    this.id = this.match.connect({ send: (text) => port1.postMessage(text), close: () => this.close() });
+  }
+  send(text) { this.match.receive(this.id, text); }
+  close() {
+    if (this.readyState !== 1) return;
+    this.readyState = 3;
+    this.match.leave(this.id);
+    this.out.close();
+    this.onclose?.();
+  }
+}
 
 export class NetworkClient {
   constructor(game) {
@@ -25,14 +49,17 @@ export class NetworkClient {
     if (this.onStatus) this.onStatus(text);
   }
 
+  // Playing alone, the match can wait while the menu is up.
+  get local() { return this.ws instanceof LocalLink; }
+  pause(on) { if (this.local) this.ws.match.pause(on); }
+
   // options: the map and difficulty wanted; they count for whoever starts the match.
-  connect(name, mode = 'deathmatch', options = {}) {
+  // alone: play a match of your own in the browser, without a server.
+  connect(name, mode = 'deathmatch', options = {}, alone = false) {
     return new Promise((resolve, reject) => {
       this.mode = mode;
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${location.host}`;
-      this.setStatus('Connecting…');
-      this.ws = new WebSocket(url);
+      this.setStatus(alone ? 'Waking the dead…' : 'Connecting…');
+      this.ws = alone ? new LocalLink() : new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`);
 
       const fail = (msg) => {
         this.setStatus(msg);
@@ -52,6 +79,7 @@ export class NetworkClient {
       };
 
       this.ws.onerror = () => fail('Connection failed');
+      if (alone) this.ws.onopen();
       this.ws.onclose = () => {
         this.connected = false;
         this.joined = false;
@@ -239,23 +267,27 @@ export class NetworkClient {
         break;
       case 'zombie_spawn':
         g.zombies.add(msg.zombie, msg.rise);
+        if (msg.zombie.type === 'boss') g.bossArrives(msg.zombie.id);
         if (msg.zombie.type === 'titan') { g.zombies.voice(msg.zombie.id, 'titan_roar'); g.shake(0.5); }
         g.zombieState = msg.zombieState || g.zombieState;
         g.updateZombieHud();
         break;
       case 'zombie_hit':
-        g.zombies.flash(msg.id, msg.hp);
+        if (msg.shield) g.blocked(msg.id);
+        else g.zombies.flash(msg.id, msg.hp);
         break;
       case 'zombie_kill': {
         const meKiller = msg.killerId === this.id;
         const z = g.zombies.get(msg.id), nuked = msg.weapon === 'nuke';
         if (z) {
           g.effects.poof(z.pos, GOO, ZOMBIE_STYLE[z.type]?.scale ?? 1);
-          if (!nuked) g.audio.play(z.type === 'titan' ? 'titan_crash' : 'poof', z.pos);
+          if (z.type === 'speaker') { g.effects.explosion(z.pos, 1.1); g.audio.play('boss_speaker', z.pos); }
+          else if (!nuked) g.audio.play(z.type === 'titan' ? 'titan_crash' : 'poof', z.pos);
         }
         if (meKiller) {
           g.score = msg.kills;
           g.celebrateKill(msg.name, z?.pos, msg.hs);
+          g.career.knockout(msg.weapon);
         }
         g.zombies.remove(msg.id);
         if (!nuked) g.hud.addKill(msg.killerName, msg.weapon || 'fall', msg.name || 'Zombie', msg.hs, meKiller);
@@ -271,6 +303,34 @@ export class NetworkClient {
       case 'acid':
         g.hazards.acid(msg.from, msg.to, msg.dur, msg.hex);
         break;
+      case 'boss':
+        g.bossAct(msg);
+        break;
+      case 'trophy':
+        g.takeTrophy(msg.gun, msg.level);
+        break;
+      case 'zap':
+        g.effects.bolt(msg.points.map(p => new THREE.Vector3(...p)));
+        break;
+      case 'hits': // what a blast, a bolt or the Bass Cannon did
+        for (const [id, dmg] of msg.list) { const z = g.zombies.get(id); if (z && dmg) g.hud.damageNumber(z, z.pos.clone().setY(z.pos.y + 60 * z.scale), dmg); }
+        g.hud.hitMark('');
+        break;
+      case 'zombie_wave':
+        g.zombieState = msg.zombieState;
+        g.updateZombieHud();
+        g.hud.centerMsg(`WAVE ${g.zombieState.wave} OF ${g.zombieState.waves}`, 2);
+        g.audio.play('wave_horn');
+        break;
+      case 'round_report':
+        g.points = msg.points;
+        g.hud.setPoints(g.points);
+        g.hud.showReport(msg);
+        g.career.progress(msg.sum);
+        break;
+      case 'summary':
+        g.career.progress(msg);
+        break;
       case 'titan':
         g.titanAct(msg);
         break;
@@ -283,7 +343,7 @@ export class NetworkClient {
       }
       case 'zombie_round_start':
         g.zombieState = msg.zombieState || g.zombieState;
-        g.remotes.syncAll((msg.players || []).filter(p => p.id !== this.id));
+        g.hud.hideReport();
         g.updateZombieHud();
         g.hud.centerMsg(`ROUND ${g.zombieState.round}`, 2);
         if (msg.title) g.hud.banner(msg.title);
@@ -294,7 +354,6 @@ export class NetworkClient {
         break;
       case 'zombie_round_clear':
         g.zombieState = msg.zombieState || g.zombieState;
-        g.remotes.syncAll((msg.players || []).filter(p => p.id !== this.id));
         g.zombies.clear();
         g.updateZombieHud();
         g.hud.centerMsg(`ROUND ${g.zombieState.round} CLEAR`, 2.4);

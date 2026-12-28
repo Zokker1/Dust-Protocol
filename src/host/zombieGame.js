@@ -1,15 +1,17 @@
 // Zombie Co-op on the server: rounds, the infected and how they fight, going down and getting up,
-// money, stations and loot. The numbers are in src/zombieRules.js, the way around in zombie-nav.mjs.
+// money, stations and loot. The numbers are in zombieRules.js, the way around in zombieNav.js.
 import {
-  ACID, BARRICADE_HP, BARRICADE_RADIUS, BOX_POOL, CASH, DEFAULT_DIFFICULTY, DIFFICULTIES, FORGE, PERKS, REGEN, SHOP, SHOP_RADIUS,
-  SHOP_Y_TOLERANCE, WIND_TIME, ZOMBIES, crowdLimit, forgeDamage, pickZombie, roundKind, roundSize, ROUND_KINDS, spawnGap,
-  titansIn, zombieDamage, zombieHealth, zombiePace,
-} from './src/zombieRules.js';
-import { DROPS, DROP_CHANCE, pickDrop } from './src/powerups.js';
-import { GRENADE_LOADOUT } from './src/weaponStats.js';
-import { CLIMB, HIGH_CLIMB } from './zombie-nav.mjs';
+  ACID, BARRICADE_HP, BARRICADE_RADIUS, BONUSES, BOSS, BOX_POOL, CASH, DEFAULT_DIFFICULTY, DIFFICULTIES, FORGE, PERKS, REGEN, SHOP, SHOP_RADIUS,
+  SHOP_Y_TOLERANCE, TROPHY, WAVE_REST, WIND_TIME, ZOMBIES, crowdLimit, forgeDamage, pickZombie, roundKind, roundSize, ROUND_KINDS, spawnGap,
+  titansIn, wavesOf, zombieDamage, zombieHealth, zombiePace,
+} from '../zombieRules.js';
+import { DROPS, DROP_CHANCE, pickDrop } from '../powerups.js';
+import { GRENADE_LOADOUT } from '../weaponStats.js';
+import { CLIMB, HIGH_CLIMB } from './zombieNav.js';
+import { Boss, isBoss } from './boss.js';
 
-const FIRST_BREAK = 6, BREAK = 9;                  // seconds before round 1, and between rounds
+const FIRST_BREAK = 6, BREAK = 16, READY = 1.5;    // seconds before round 1, between rounds, and once everyone is ready
+const WAVE_WAIT = 25;                              // the next wave comes by then, whoever is left of the last
 const RISE = 0.9;                                  // clawing out of the ground
 const BLEEDOUT = 32, REVIVE_TIME = 3.4, REVIVE_RADIUS = 95, REVIVE_HP = 55;
 const LOOT_MAX = 14, LOOT_TTL = 25, LOOT_RADIUS = 95;
@@ -57,7 +59,11 @@ export class ZombieGame {
     this.round = 0;
     this.phase = 'idle'; // idle | intermission | spawning | fighting | ended
     this.breakLeft = 0;
-    this.toSpawn = this.titans = this.total = 0;
+    this.toSpawn = this.titans = this.bosses = this.total = 0;
+    this.waves = [];     // how many each wave of the round brings
+    this.wave = 0;
+    this.waveLeft = 0;   // how many of this one are still to come
+    this.waveT = this.lull = 0;
     this.spawnT = 0;
     this.quiet = 0;      // how long only a few have been left
     this.lastSpawn = -1;
@@ -69,11 +75,12 @@ export class ZombieGame {
     for (const z of this.zombies.values()) if (z.alive) alive++;
     return {
       round: this.round, phase: this.phase, kind: this.round ? roundKind(this.round) : 'normal', difficulty: this.difficulty,
-      remaining: alive + this.toSpawn + this.titans, alive, toSpawn: this.toSpawn, total: this.total, nextRoundIn: Math.max(0, this.breakLeft),
+      remaining: alive + this.toSpawn + this.titans + this.bosses, alive, toSpawn: this.toSpawn, total: this.total, nextRoundIn: Math.max(0, this.breakLeft),
+      wave: this.wave + 1, waves: this.waves.length,
     };
   }
   publicZombie(z) {
-    return { id: z.id, type: z.type, name: z.name, x: z.x, y: z.y, z: z.z, yaw: z.yaw, hp: z.hp, maxHp: z.maxHp, alive: z.alive };
+    return { id: z.id, type: z.type, name: z.name, x: z.x, y: z.y, z: z.z, yaw: z.yaw, hp: z.hp, maxHp: z.maxHp, alive: z.alive, shield: z.shield || undefined };
   }
   publicZombies() { return [...this.zombies.values()].map(z => this.publicZombie(z)); }
   publicBarricades() { return this.barricades.map(b => ({ id: b.id, hp: Math.round(b.hp), max: BARRICADE_HP })); }
@@ -93,7 +100,14 @@ export class ZombieGame {
     this.standUp(p);
     p.hurtT = p.repaired = p.safeT = 0;
     p.vx = p.vz = 0;
+    p.ready = false;
+    p.stats = this.stats();
+    p.sum = { ...this.stats(), rounds: 0, bosses: 0, titans: 0, revives: 0, clean: 0 }; // the whole match
   }
+  // What a player does in a round.
+  stats() { return { kills: 0, heads: 0, shots: 0, hits: 0, taken: 0, cash: 0 }; }
+  shot(p) { p.stats.shots++; p.counted = false; }
+  hit(p) { if (!p.counted) { p.counted = true; p.stats.hits++; } } // pellets of one shot count once
   standUp(p) { p.down = false; p.downedT = p.windT = 0; p.reviverId = null; p.reviveProg = 0; }
   maxHp(p) { return p.perks?.has('vigor') ? PERKS.vigor.maxHp : 100; }
 
@@ -122,14 +136,21 @@ export class ZombieGame {
     this.phase = 'spawning';
     this.zombies.clear();
     this.total = this.toSpawn = Math.round(roundSize(this.round, squad.length) * this.level.count);
+    this.waves = wavesOf(this.round, this.toSpawn);
+    this.wave = this.lull = this.waveT = 0;
+    this.waveLeft = this.waves[0];
     this.titans = titansIn(this.round);
-    this.total += this.titans;
-    this.titanT = 3.5;
+    this.bosses = roundKind(this.round) === 'boss' ? 1 : 0;
+    this.total += this.titans + this.bosses;
+    this.titanT = this.bosses ? 1.5 : 3.5;
+    this.roundT = 0;
     this.spawnT = 0;
     this.quiet = 0;
     for (const b of this.barricades) b.hp = Math.min(BARRICADE_HP, b.hp + BARRICADE_HP * 0.35);
     for (const p of squad) {
       p.repaired = 0;
+      p.ready = false;
+      p.stats = this.stats();
       p.nades.frag = Math.min(GRENADE_LOADOUT.frag, p.nades.frag + 1);
       if (this.round % 2) p.nades.molotov = Math.min(GRENADE_LOADOUT.molotov, p.nades.molotov + 1);
       if (p.alive && !p.down) continue;
@@ -178,10 +199,10 @@ export class ZombieGame {
 
   add(type, x, z, y = 0) {
     const def = ZOMBIES[type], kind = ROUND_KINDS[roundKind(this.round)], squad = this.io.squad().length || 1, id = this.nextId++;
-    const maxHp = Math.max(1, Math.round(zombieHealth(type, this.round, squad) * this.level.hp * (kind.hp ?? 1)));
+    const maxHp = Math.max(1, Math.round(zombieHealth(type, this.round, squad) * ((type === 'boss' || type === 'speaker') && this.level.boss || this.level.hp) * (kind.hp ?? 1)));
     const zom = {
       id, type, name: `${def.label} ${id}`, x, y, z, yaw: Math.random() * Math.PI * 2, hp: maxHp, maxHp, alive: true,
-      pace: zombiePace(type, this.round) * this.level.speed * (kind.pace ?? 1) * (type === 'titan' ? 1 : 0.88 + Math.random() * 0.24),
+      pace: zombiePace(type, this.round) * this.level.speed * (kind.pace ?? 1) * (type === 'titan' || type === 'boss' ? 1 : 0.88 + Math.random() * 0.24),
       rise: RISE, cd: 0.4 + Math.random() * 0.5, swing: 0, slow: 0, dazed: 0,
       targetId: null, retargetT: 0,
       // Each one arcs towards its victim from a slightly different angle, so that the horde
@@ -192,6 +213,7 @@ export class ZombieGame {
       act: null, actT: 0, actCd: 3, // titan
       markX: x, markZ: z, markT: 0,
     };
+    if (type === 'boss') { zom.boss = new Boss(this, zom); zom.name = def.label; }
     this.zombies.set(id, zom);
     this.io.broadcast({ t: 'zombie_spawn', zombie: this.publicZombie(zom), rise: RISE, zombieState: this.state() });
     return zom;
@@ -200,20 +222,38 @@ export class ZombieGame {
   arrivals(dt) {
     const limit = crowdLimit(this.round, this.io.squad().length), gap = spawnGap(this.round);
     this.spawnT += dt;
-    while (this.toSpawn > 0 && this.spawnT >= gap && this.zombies.size < limit) {
+    this.nextWave(dt);
+    while (this.waveLeft > 0 && this.spawnT >= gap && this.zombies.size < limit) {
       this.spawnT -= gap;
       this.toSpawn--;
+      this.waveLeft--;
       const { x, z } = this.spawnPoint();
       this.add(pickZombie(this.round, (type) => this.count(type)), x, z, this.nav.floorAt(x, z, 0));
     }
     this.spawnT = Math.min(this.spawnT, gap);
-    if (this.titans > 0 && (this.titanT -= dt) <= 0) {
-      this.titans--;
+    // A Titan waits for the last wave, the boss for nobody.
+    if ((this.bosses > 0 || (this.titans > 0 && this.wave === this.waves.length - 1)) && (this.titanT -= dt) <= 0) {
+      const type = this.bosses > 0 ? 'boss' : 'titan', { x, z } = this.spawnPoint();
+      if (type === 'boss') this.bosses--; else this.titans--;
       this.titanT = 12;
-      const { x, z } = this.spawnPoint();
-      this.add('titan', x, z);
+      this.add(type, x, z);
     }
-    if (this.toSpawn <= 0 && this.titans <= 0) this.phase = 'fighting';
+    if (this.toSpawn <= 0 && this.titans <= 0 && this.bosses <= 0) this.phase = 'fighting';
+  }
+  // Once most of a wave is down there is a short lull, and then the next one comes.
+  nextWave(dt) {
+    if (this.waveLeft > 0 || this.wave >= this.waves.length - 1) return;
+    this.waveT += dt;
+    if (this.lull <= 0) {
+      if (this.zombies.size > Math.max(1, this.waves[this.wave] * 0.15) && this.waveT < WAVE_WAIT) return;
+      this.lull = WAVE_REST;
+      return;
+    }
+    if ((this.lull -= dt) > 0) return;
+    this.wave++;
+    this.waveLeft = this.waves[this.wave];
+    this.waveT = this.lull = 0;
+    this.io.broadcast({ t: 'zombie_wave', zombieState: this.state() });
   }
   count(type) { let n = 0; for (const z of this.zombies.values()) if (z.alive && z.type === type) n++; return n; }
 
@@ -230,14 +270,16 @@ export class ZombieGame {
     if (this.phase === 'ended') return;
     if (this.phase === 'intermission') {
       this.tickBarricades(dt);
+      if (this.round > 0 && this.breakLeft > READY && squad.every(p => p.ready)) this.breakLeft = READY;
       this.breakLeft -= dt;
       if (this.breakLeft <= 0) this.startRound();
       return;
     }
     if (this.wiped) { this.end('overrun'); return; }
+    this.roundT += dt;
     this.arrivals(dt);
     const list = [...this.zombies.values()];
-    this.quiet = this.phase === 'fighting' && list.length <= FEW ? this.quiet + dt : 0;
+    this.quiet = (this.phase === 'fighting' || (this.waveLeft <= 0 && this.toSpawn > 0)) && list.length <= FEW ? this.quiet + dt : 0;
     for (const z of list) if (z.alive) this.think(z, list, dt);
     if (this.phase === 'ended') return;
     this.tickBarricades(dt);
@@ -245,8 +287,22 @@ export class ZombieGame {
       this.phase = 'intermission';
       this.breakLeft = BREAK;
       this.io.broadcast({ t: 'zombie_round_clear', zombieState: this.state() });
+      for (const p of squad) this.report(p);
     }
   }
+
+  // The round is over: what each player did in it, and the money that earns.
+  report(p) {
+    const r = { ...p.stats, round: this.round, time: this.roundT, par: 10 + this.total * 1.35 + 30 * titansIn(this.round) + (roundKind(this.round) === 'boss' ? 75 : 0) };
+    const bonuses = p.alive ? BONUSES.filter(b => b.test(r)).map(b => ({ label: b.label, cash: b.cash(r) })) : [];
+    for (const b of bonuses) { p.points += b.cash; r.cash += b.cash; }
+    if (bonuses.some(b => b.label === 'UNTOUCHED')) p.sum.clean++;
+    p.sum.rounds = this.round;
+    this.addUp(p);
+    p.stats = this.stats();
+    this.io.send(p, { t: 'round_report', ...r, bonuses, points: p.points, sum: p.sum });
+  }
+  addUp(p) { for (const k in p.stats) p.sum[k] += p.stats[k]; }
 
   // Remember how a player moves (the spitters aim ahead), and let wounds close.
   track(p, dt) {
@@ -289,11 +345,13 @@ export class ZombieGame {
 
   think(z, list, dt) {
     if (z.rise > 0) { z.rise -= dt; return; }
-    if (z.dazed > 0) { z.dazed -= dt; this.settle(z, CLIMB, dt); return; }
+    if (z.type === 'speaker') { const t = this.target(z, dt); if (t) z.yaw = Math.atan2(z.x - t.x, z.z - t.z); return; }
+    if (z.dazed > 0) { z.dazed -= dt; z.boss?.move(dt); this.settle(z, CLIMB, dt); return; }
     z.slow = Math.max(0, z.slow - dt);
     z.cd -= dt;
     const def = ZOMBIES[z.type], t = this.target(z, dt);
-    if (!t) { z.swing = 0; z.act = null; return; }
+    if (!t) { z.swing = 0; z.act = null; z.boss?.move(dt); return; }
+    if (z.boss?.think(t, dt)) { z.yaw = Math.atan2(z.x - t.x, z.z - t.z); this.settle(z, CLIMB, dt); return; }
     if (z.type === 'titan' && this.titan(z, t, dt)) return;
     if (z.type === 'summoner') this.summon(z, dt);
 
@@ -307,7 +365,7 @@ export class ZombieGame {
       if (ranged) this.spit(z, t, def);
       else if (dist < def.range * 1.3 && this.canHit(z, t)) this.hurt(t, zombieDamage(z.type, this.round) * this.level.damage, z, 'claws');
     }
-    const near = dist < def.range && this.canHit(z, t);
+    const near = def.range > 0 && dist < def.range && this.canHit(z, t);
     if (z.swing <= 0 && z.cd <= 0 && near) {
       z.swing = def.windup;
       this.io.broadcast({ t: 'zombie_attack', id: z.id, targetId: t.id, kind: ranged ? 'acid' : 'claws', windup: def.windup });
@@ -334,21 +392,23 @@ export class ZombieGame {
     let sx = 0, sz = 0;
     for (const o of list) {
       if (o === z || !o.alive) continue;
-      const ox = z.x - o.x, oz = z.z - o.z, d2 = ox * ox + oz * oz, room = z.type === 'titan' || o.type === 'titan' ? 110 : 74;
+      const ox = z.x - o.x, oz = z.z - o.z, d2 = ox * ox + oz * oz, room = isBoss(z) || isBoss(o) ? 110 : 74;
       if (d2 > 0.01 && d2 < room * room) { const d = Math.sqrt(d2), f = (room - d) / room / d; sx += ox * f; sz += oz * f; }
     }
-    const w = z.type === 'brute' || z.type === 'titan' ? 0.3 : ranged ? 1 : 0.75;
+    const w = z.type === 'brute' || isBoss(z) ? 0.3 : ranged ? 1 : 0.75;
     mx += sx * w; mz += sz * w;
     const ml = Math.hypot(mx, mz) || 1;
     mx /= ml; mz /= ml;
 
-    // Walkers go for the victim; spitters keep their distance once they can see it.
+    // Walkers go for the victim; spitters keep their distance once they can see it. An open way is not enough:
+    // a wall beside it or an awning over it can still hide the victim, and then they have to come closer.
+    const aims = ranged && direct && this.canHit(z, t);
     let go = 1;
-    if (ranged && direct) go = dist > def.range * 0.85 ? 1 : dist < def.range * 0.5 ? -0.8 : 0;
-    else if (direct && dist < def.range * 0.7) go = 0;
+    if (aims) go = dist > def.range * 0.85 ? 1 : dist < def.range * 0.5 ? -0.8 : 0;
+    else if (!ranged && direct && dist < def.range * 0.7) go = 0;
     let pace = z.pace;
-    if (this.quiet > HURRY_AFTER && z.type !== 'titan') pace = Math.max(pace, Math.min(205, pace * 1.7));
-    if (z.slow > 0) pace *= z.type === 'brute' || z.type === 'titan' ? 0.92 : 0.5;
+    if (this.quiet > HURRY_AFTER && !isBoss(z)) pace = Math.max(pace, Math.min(205, pace * 1.7));
+    if (z.slow > 0) pace *= z.type === 'brute' || isBoss(z) ? 0.92 : 0.5;
     if (z.swing > 0) pace *= ranged ? 0.2 : 0.75;
     const climb = !direct && goal.y - z.y > CLIMB - 2 ? HIGH_CLIMB : CLIMB;
     const rising = this.nav.floorAt(z.x, z.z, z.y, climb) - z.y > 25; // pulling itself up
@@ -361,7 +421,7 @@ export class ZombieGame {
 
     // Wedged somewhere? Dig out at another spot rather than leave the round hanging.
     z.markT += dt;
-    if (Math.hypot(z.x - z.markX, z.z - z.markZ) > 30 || dist < def.range * 1.4 || (ranged && direct) || this.atBarricade(z)) { z.markX = z.x; z.markZ = z.z; z.markT = 0; }
+    if (Math.hypot(z.x - z.markX, z.z - z.markZ) > 30 || (ranged ? aims : dist < def.range * 1.4) || this.atBarricade(z)) { z.markX = z.x; z.markZ = z.z; z.markT = 0; }
     else if (z.markT > LOST_AFTER) this.relocate(z);
   }
 
@@ -485,14 +545,66 @@ export class ZombieGame {
   // A bullet, a blade or a blast. Money for hitting, more for finishing it off with a headshot.
   damage(z, dmg, by, weapon, head = false, cash = true) {
     if (!z.alive) return;
-    if (this.boosts.insta > 0) dmg = z.type === 'titan' ? dmg * 3 : z.hp;
+    if (z.shield) { this.io.broadcast({ t: 'zombie_hit', id: z.id, hp: z.hp, shield: true }); return; }
+    if (this.boosts.insta > 0) dmg = isBoss(z) || z.type === 'speaker' ? dmg * 3 : z.hp;
+    if (z.boss && z.dazed > 0) dmg *= BOSS.STUN_DAMAGE;
     z.hp -= Math.max(1, dmg);
     z.slow = FLINCH;
+    z.boss?.wounded();
     if (by && cash) this.pay(by, CASH.hit);
     if (z.hp <= 0) this.kill(z, by, weapon, head);
     else this.io.broadcast({ t: 'zombie_hit', id: z.id, hp: z.hp });
   }
-  pay(p, amount) { p.points = (p.points || 0) + Math.round(amount) * (this.boosts.double > 0 ? 2 : 1); }
+  pay(p, amount) {
+    const n = Math.round(amount) * (this.boosts.double > 0 ? 2 : 1);
+    p.points = (p.points || 0) + n;
+    p.stats.cash += n;
+  }
+
+  // The guns that do more than hit what they are aimed at.
+  // Lightning jumps on from the one it struck to others close by.
+  chain(from, by, dmg, { jumps, reach, keep }) {
+    const path = [from], done = new Set([from]);
+    for (let at = from; path.length <= jumps;) {
+      let next = null, best = reach;
+      for (const z of this.zombies.values()) {
+        if (!z.alive || done.has(z) || z.shield) continue;
+        const d = Math.hypot(z.x - at.x, z.y - at.y, z.z - at.z);
+        if (d < best && this.nav.seen(at.x, at.y + 45, at.z, z.x, z.y + 45, z.z)) { best = d; next = z; }
+      }
+      if (!next) break;
+      path.push(next); done.add(next); at = next;
+    }
+    if (path.length < 2) return;
+    this.io.broadcast({ t: 'zap', points: path.map(z => [z.x, z.y + 45, z.z]) });
+    this.strike(path.slice(1).map((z, i) => [z, dmg * keep ** (i + 1)]), by, 'zapper');
+  }
+  // Several at once, none of them aimed at: tells the player what was hit, and how hard.
+  strike(list, by, weapon) {
+    if (by && list.length) this.io.send(by, { t: 'hits', list: list.map(([z, dmg]) => [z.id, z.shield ? 0 : Math.round(dmg)]) });
+    for (const [z, dmg] of list) this.damage(z, dmg, by, weapon, false, false);
+  }
+  // A wall of sound: hurts everything in front and throws it back.
+  bassCannon(p, dir, stats) {
+    const list = [], dmg = stats.dmg * this.forged(p, 'bass') * this.tough, flat = Math.hypot(dir[0], dir[2]) || 1, fx = dir[0] / flat, fz = dir[2] / flat;
+    for (const z of [...this.zombies.values()]) {
+      const dx = z.x - p.x, dz = z.z - p.z, d = Math.hypot(dx, dz) || 1;
+      if (d > stats.cone.reach || Math.abs(z.y - p.y) > 200 || (d > 70 && (dx * fx + dz * fz) / d < stats.cone.cos) || !this.nav.seen(p.x, p.y + 50, p.z, z.x, z.y + 45, z.z)) continue;
+      list.push([z, dmg * (1 - 0.55 * d / stats.cone.reach), dx / d, dz / d]);
+    }
+    if (list.length) this.hit(p);
+    this.strike(list, p, 'bass');
+    for (const [z, hit, dx, dz] of list) {
+      if (!z.alive || isBoss(z) || z.type === 'speaker') continue;
+      z.swing = 0;
+      z.dazed = Math.max(z.dazed, 1.1);
+      this.shove(z, dx, dz, 230 * hit / dmg);
+    }
+  }
+  // In small steps, so that walls stop it.
+  shove(z, dx, dz, far) { for (; far > 0; far -= 20) { z.x += dx * 20; z.z += dz * 20; this.settle(z, CLIMB, 0.03); } }
+  // Keeps blasts worth setting off later on.
+  get tough() { return 1 + 0.12 * Math.max(0, this.round - 1); }
 
   // A nuked zombie just goes: no blast, no loot.
   kill(z, by, weapon = by?.lastWeapon, head = false) {
@@ -503,6 +615,8 @@ export class ZombieGame {
     const def = ZOMBIES[z.type];
     if (by) {
       by.kills += def.score;
+      by.stats.kills++;
+      if (head) by.stats.heads++;
       this.pay(by, def.score * CASH.killMul * (head ? CASH.headshot : 1));
     }
     this.io.broadcast({
@@ -511,11 +625,28 @@ export class ZombieGame {
     });
     if (weapon === 'nuke') return;
     if (z.type === 'bomber') this.blowUp(z);
-    if (z.type === 'titan') for (const p of this.io.squad()) this.pay(p, CASH.titan);
+    if (z.type === 'titan') for (const p of this.io.squad()) { this.pay(p, CASH.titan); p.sum.titans++; }
+    if (z.type === 'boss') this.bossDown(z);
+    if (z.type === 'speaker') return;
     // The last one of a special round always leaves ammo behind.
     const last = this.phase === 'fighting' && this.zombies.size === 0 && roundKind(this.round) === 'rush';
-    if (z.type === 'titan' || last) this.dropLoot(z, 'maxammo');
+    if (isBoss(z) || last) this.dropLoot(z, 'maxammo');
+    else if (z.type === 'speaker') this.dropLoot(z, 'ammo'); // a long fight must not end for want of bullets
     else if (Math.random() < DROP_CHANCE) this.dropLoot(z, pickDrop());
+  }
+
+  // The show is over: his fans go home, and everybody takes his cannon, or gets theirs upgraded.
+  bossDown(z) {
+    this.toSpawn = this.waveLeft = 0;
+    this.io.broadcast({ t: 'boss', id: z.id, act: 'end', pos: [z.x, z.y, z.z] });
+    for (const o of [...this.zombies.values()]) this.kill(o, null, 'nuke');
+    for (const p of this.io.squad()) {
+      this.pay(p, CASH.boss);
+      p.sum.bosses++;
+      if (!p.owned.has(TROPHY)) p.owned.add(TROPHY);
+      else p.forged[TROPHY] = Math.min(FORGE.length, (p.forged[TROPHY] ?? 0) + 1);
+      this.io.send(p, { t: 'trophy', gun: TROPHY, level: p.forged[TROPHY] ?? 0 });
+    }
   }
 
   blowUp(z) {
@@ -532,11 +663,12 @@ export class ZombieGame {
 
   // Grenades and fire: fn(distance) gives the damage.
   blast(pos, radius, fn, by, weapon, flat = false) {
-    const tough = 1 + 0.12 * Math.max(0, this.round - 1); // keeps grenades worth throwing later on
+    const { tough } = this, list = [];
     for (const z of [...this.zombies.values()]) {
       const d = flat ? Math.hypot(z.x - pos.x, z.z - pos.z) : Math.hypot(z.x - pos.x, z.y + 38 - pos.y, z.z - pos.z);
-      if (d < radius && Math.abs(z.y - pos.y) < 260) this.damage(z, fn(d) * tough, by, weapon, false, false);
+      if (d < radius && Math.abs(z.y - pos.y) < 260) list.push([z, fn(d) * tough]);
     }
+    this.strike(list, by, weapon);
   }
 
   // The zombie a reported hit is about, and its distance.
@@ -561,6 +693,7 @@ export class ZombieGame {
     }
     p.hp -= taken;
     p.hurtT = 0;
+    p.stats.taken += taken;
     this.io.send(p, {
       t: 'damage', dmg: taken, armor: p.armor, hp: p.hp, kind, push, fromId: null,
       ...(by && by.x !== undefined ? { fromPos: [by.x, by.y, by.z] } : {}),
@@ -617,7 +750,7 @@ export class ZombieGame {
         Math.hypot(helper.x - p.x, helper.z - p.z) < REVIVE_RADIUS + 30 && Math.abs(helper.y - p.y) < 150;
       if (active) { // the bleeding stops while being helped
         p.reviveProg += dt;
-        if (p.reviveProg >= REVIVE_TIME) this.getUp(p, REVIVE_HP);
+        if (p.reviveProg >= REVIVE_TIME) { helper.sum.revives++; this.getUp(p, REVIVE_HP); }
         else this.io.broadcast({ t: 'revive_progress', id: p.id, prog: p.reviveProg / REVIVE_TIME });
       } else {
         p.reviverId = null;
@@ -634,13 +767,10 @@ export class ZombieGame {
     for (const z of this.zombies.values()) {
       const dx = z.x - p.x, dz = z.z - p.z, d = Math.hypot(dx, dz) || 1;
       if (d > 330 || Math.abs(z.y - p.y) > 120) continue;
+      if (z.type === 'speaker' || z.type === 'boss') continue;
       z.swing = 0;
       z.dazed = z.type === 'titan' ? 0.8 : 1.8;
-      if (z.type === 'titan') continue;
-      for (let left = 330 - d; left > 0; left -= 20) { // in small steps, so that walls stop them
-        z.x += dx / d * 20; z.z += dz / d * 20;
-        this.settle(z, CLIMB, 0.03);
-      }
+      if (z.type !== 'titan') this.shove(z, dx / d, dz / d, 330 - d);
     }
   }
 
@@ -668,7 +798,7 @@ export class ZombieGame {
       const before = b.hp;
       if (b.hp > 0) {
         let n = 0;
-        for (const z of this.zombies.values()) if (z.alive && z.rise <= 0 && z.y < 150 && this.nextTo(z, b, 14)) n += z.type === 'titan' ? 12 : z.type === 'brute' ? 3 : 1;
+        for (const z of this.zombies.values()) if (z.alive && z.rise <= 0 && z.y < 150 && this.nextTo(z, b, 14)) n += z.type === 'speaker' ? 0 : isBoss(z) ? 12 : z.type === 'brute' ? 3 : 1;
         if (n) b.hp = Math.max(0, b.hp - Math.min(n, 14) * BARRICADE_ATTACK * dt);
         if (b.hp <= 0) this.io.broadcast({ t: 'barricade_down', id: b.id });
       }
@@ -682,7 +812,15 @@ export class ZombieGame {
       if (Math.abs(b.hp - before) > 0.5) this.io.broadcast({ t: 'barricade_hp', id: b.id, hp: Math.round(b.hp) });
     }
   }
+  // DJ Rigor's speakers stand outside, so every door flies open, and stays open until they are gone.
+  blowDoors() {
+    for (const b of this.barricades) {
+      b.repairT = 0;
+      if (b.hp > 0) { b.hp = 0; this.io.broadcast({ t: 'barricade_down', id: b.id }); }
+    }
+  }
   repair(p, id) {
+    if ([...this.zombies.values()].some(z => z.shield)) return;
     if (!p.alive || p.down) return;
     const b = this.barricades.find(x => x.id === id);
     if (!b || b.hp >= BARRICADE_HP || p.y > 150) return;
@@ -711,7 +849,8 @@ export class ZombieGame {
     if (ware.kind === 'armor' && p.armor >= 100) return;
     p.points -= price;
     if (ware.kind === 'box') {
-      const pool = BOX_POOL.filter(w => w !== p.weapon);
+      let pool = BOX_POOL.filter(w => !p.owned.has(w)); // something new, as long as there is anything
+      if (!pool.length) pool = BOX_POOL.filter(w => w !== p.weapon);
       got = pool[Math.floor(Math.random() * pool.length)];
     }
     if (ware.kind === 'armor') p.armor = 100;
@@ -751,7 +890,7 @@ export class ZombieGame {
     if (l.kind in this.boosts) this.boosts[l.kind] = drop.dur;
     if (l.kind === 'maxammo') for (const o of this.io.squad()) o.nades = { ...GRENADE_LOADOUT };
     if (l.kind === 'nuke') {
-      for (const z of [...this.zombies.values()]) if (z.type === 'titan') this.damage(z, z.maxHp * 0.25, null, 'nuke'); else this.kill(z, null, 'nuke');
+      for (const z of [...this.zombies.values()]) if (isBoss(z) || z.type === 'speaker') this.damage(z, z.maxHp * (z.boss ? 0.12 : 0.25), null, 'nuke'); else this.kill(z, null, 'nuke');
       for (const o of this.io.squad()) this.pay(o, drop.points);
     }
     this.io.broadcast({ t: 'power', kind: l.kind, dur: drop.dur });

@@ -132,6 +132,7 @@ export class Effects {
     this.words = sprites(6, { map: this._word('POW!', '#ffd23a') });
 
     this.tracers = [];
+    this.bolts = [];
     this.shells = [];
     this.decals = [];
     this.decalGeo = new THREE.PlaneGeometry(9, 9);
@@ -214,6 +215,31 @@ export class Effects {
     this.tracers.push({ mesh: m, from: from.clone(), dir: dir.normalize(), t: 0, len, speed: 9000, segLen });
   }
 
+  // Lightning from one point to the next, for a moment. fromGun: it starts right before the player's eyes, so thinly.
+  bolt(points, fromGun = false, color = 0x8ff0ff) {
+    this.boltMats ??= new Map();
+    if (!this.boltMats.has(color)) this.boltMats.set(color, new THREE.MeshBasicMaterial({ color, fog: false }));
+    const group = new THREE.Group(), at = points[0].clone(), to = new THREE.Vector3();
+    for (let i = 1; i < points.length; i++) {
+      const start = points[i - 1], n = Math.max(2, Math.min(12, Math.round(start.distanceTo(points[i]) / 38)));
+      for (let k = 1; k <= n; k++) {
+        to.lerpVectors(start, points[i], k / n);
+        if (k < n) to.add(new THREE.Vector3(rand(-9, 9), rand(-9, 9), rand(-9, 9)));
+        const m = new THREE.Mesh(this.tracerGeo, this.boltMats.get(color));
+        m.position.lerpVectors(at, to, 0.5);
+        const w = !fromGun ? 1.5 : Math.min(1.5, 0.12 + m.position.distanceTo(points[0]) * 0.006);
+        m.scale.set(w, w, at.distanceTo(to) + 1);
+        m.lookAt(to);
+        group.add(m);
+        at.copy(to);
+      }
+      this._burst(this.glows, points[i], 5, { speed: 110, size: 4, life: 0.3, colors: [0xffffff, color], drag: 3 });
+    }
+    this.scene.add(group);
+    this.bolts.push({ group, t: 0.09 });
+    this._flashLight(points[0], color, 700, 420, 0.08, 0.6);
+  }
+
   muzzleFlash(pos, scale = 1, layer = 0) {
     this._show(this.flashes, pos, pick(this.flashTex), rand(9, 13) * scale, 0.055, layer).sprite.material.rotation = rand(0, 6.28);
     this._flashLight(pos, 0xffc66e, 900 * scale, 320, 0.05, 0.55);
@@ -276,6 +302,14 @@ export class Effects {
   }
 
   // Sparkle in a power-up's colour.
+  // A spotlight going up. inside: the player stands in it, so there is nothing big in front of the eyes.
+  flare(pos, radius, inside) {
+    const at = pos.clone().setY(pos.y + 12);
+    if (!inside) this._show(this.flashes, at.clone().setY(at.y + 20), this.flashTex[1], radius * 1.7, 0.1).sprite.material.rotation = rand(0, 6.28);
+    this._burst(this.glows, at, 16, { speed: 170, size: 13, life: 0.4, colors: [0xffffff, 0xffe94a, 0xff5fd0], grow: 1.2, grav: 130, drag: 2.4, up: 0.9 });
+    this._flashLight(at, 0xffe94a, 1500, 520, 0.2, 0.8);
+  }
+
   pop(pos, color) {
     const at = pos.clone().setY(pos.y + 30);
     this._burst(this.glows, at, 12, { speed: 130, size: 3.4, life: 0.5, colors: [0xffffff, color, color], drag: 3 });
@@ -305,6 +339,8 @@ export class Effects {
       }
       t.mesh.position.copy(t.from).addScaledVector(t.dir, Math.min(t.t + t.segLen / 2, t.len - t.segLen / 2));
     }
+    for (const b of this.bolts) if ((b.t -= dt) <= 0) this.scene.remove(b.group);
+    this.bolts = this.bolts.filter(b => b.t > 0);
     for (let i = this.shells.length - 1; i >= 0; i--) {
       const s = this.shells[i];
       s.t += dt;
