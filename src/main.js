@@ -56,7 +56,7 @@ const ZOMBIE_MENU_SUB = 'Zombie survival co-op';
 const DEFAULT_MENU_FOOT = [
   'Team Battle: first side to 50 knockouts. Solo: you against everyone, first to 30.',
   'Online: up to 8 players on the same server &middot; share the link with friends.',
-  'Fan-made tribute &middot; three.js &middot; every texture, model &amp; sound is generated in code.',
+  'Fan-made tribute &middot; three.js &middot; every texture &amp; model is generated in code, sound effects by ElevenLabs.',
 ].join('<br>');
 const ZOMBIE_MENU_FOOT = [
   'Survive round after round with friends on this server. Every round brings more of them, and tougher ones.',
