@@ -7,6 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { BUY_SPOTS, BUY_RADIUS, BUY_Y_TOLERANCE, BOX_POOL } from './src/buyspots.js';
 import { BARRICADES, BARRICADE_HP, BARRICADE_RADIUS } from './src/barricades.js';
+import {
+  WEAPON_STATS, PLAYER_PART_MULT, ZOMBIE_PART_MULT, MELEE_HEAD_MULT, GRENADE_LOADOUT, bulletDamage,
+} from './src/weaponStats.js';
+import { DAMAGE_MUL, DROPS, DROP_CHANCE, PICKUPS, PICKUP_RADIUS, PICKUP_SPOTS, pickDrop } from './src/powerups.js';
+import { createZombieNav } from './zombie-nav.mjs';
 const BARRICADE_ATTACK = 11, REPAIR_RATE = 55;
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -30,14 +35,20 @@ const MATCH_TIME = 600;
 const FRAG_LIMIT = 30;
 const MAX_PLAYERS = 8;
 const TICK_MS = 50;
+let lastTick = 0; // timers can run late (on Windows by a quarter), so clocks go by the real time
 // Grenades (mirrors src/grenades.js)
 const FRAG_RADIUS = 270, FRAG_DMG = 160;
 const MOLOTOV_RADIUS = 190, MOLOTOV_DUR = 5, MOLOTOV_DPS = 32;
 // Zombie Co-op economy + floor loot
 const ZOMBIE_HIT_POINTS = 6;   // cash per bullet/melee hit on a zombie
 const ZOMBIE_KILL_MUL = 2;     // kill payout = type score * this
-const LOOT_CHANCE = 0.22, LOOT_MAX = 12, LOOT_TTL = 22, LOOT_RADIUS = 95;
+const STARTING_CASH = 500;
+const LOOT_MAX = 12, LOOT_TTL = 22, LOOT_RADIUS = 95;
 // Down & revive (co-op)
+// Hit validation: how much shots may bunch up on the network before they count as too fast,
+// and how far a melee hit may land once both sides' lag is allowed for.
+const SHOT_JITTER_MS = 1000, MELEE_INTERVAL_MS = 250, MELEE_RANGE = 200;
+const MAX_MESSAGE_BYTES = 16 * 1024;
 const BLEEDOUT = 32, REVIVE_TIME = 3.4, REVIVE_RADIUS = 95, REVIVE_HP = 55;
 
 // Spawn points mirror world.js (de_dustette)
@@ -69,7 +80,6 @@ const BLOCKERS = [
   [450, 618, 900, 650], [1100, 618, 1400, 650],       // A courtyard south walls
   [450, -650, 482, -80], [450, 80, 482, 650],         // A courtyard west walls
   [1368, -650, 1400, 650],                            // A courtyard east wall
-  [1100, -180, 1368, 180],                            // A platform base
   [-450, -16, -90, 16], [90, -16, 450, 16],           // mid double-door walls
   [-220, -348, 220, -316],                            // mid low cover
 ].map(([x1, z1, x2, z2]) => ({ x1, z1, x2, z2, yMin: 0, yMax: Infinity }));
@@ -102,13 +112,37 @@ const BLOCKERS = [
 // Walkable surfaces above the ground plane (ground itself is y=0 everywhere).
 // Zombies adopt the highest surface at or just below their current height, so they
 // climb the staircase ramp and stand on the slab rather than teleporting onto it.
-const STAIR = { baseX: 240, baseZ: 1012, topX: 240, topZ: 805, x1: 160, x2: 320, zBot: 1034, zTop: 842, top: 200 };
+const STAIR = { x1: 160, x2: 320, zBot: 1034, zTop: 842, top: 200 };
 const FLOORS = [
   { x1: -360, z1: 600, x2: 360, z2: 845, y: 200 },     // slab north
   { x1: -360, z1: 845, x2: 140, z2: 1060, y: 200 },    // slab south-west
 ];
 
-function outpostFloorY(x, z, curY) {
+// Low obstacles mirrored from world.js. Zombies clamber over these, so standing on a
+// crate or on the A platform is no refuge.
+const crateTop = (cx, cz, s = 56, y0 = 0) => ({ x1: cx - s / 2, z1: cz - s / 2, x2: cx + s / 2, z2: cz + s / 2, y: y0 + s });
+const LEDGES = [
+  { x1: 1100, z1: -180, x2: 1368, z2: 180, y: 64 },    // A platform + its steps
+  { x1: 1068, z1: -100, x2: 1100, z2: 100, y: 48 },
+  { x1: 1036, z1: -100, x2: 1068, z2: 100, y: 32 },
+  { x1: 1004, z1: -100, x2: 1036, z2: 100, y: 16 },
+  crateTop(-980, 100),
+  crateTop(600, -400), crateTop(584, -416, 56, 56), crateTop(1250, 430, 72),
+  crateTop(380, -560),
+  crateTop(-1000, -900), crateTop(-1016, -884, 56, 56),
+  crateTop(-300, -1050, 80), crateTop(300, -850),
+  crateTop(1000, -950), crateTop(984, -966, 56, 56),
+  crateTop(-1000, 900), crateTop(-984, 884, 56, 56),
+  crateTop(-300, 850),
+  crateTop(1000, 950), crateTop(1016, 934, 56, 56),
+  crateTop(250, 690), crateTop(120, 700, 48, 200),     // outpost: ground room, balcony
+  ...[[380, -460], [-380, 540], [700, -80]].map(([x, z]) => ({ x1: x - 22, z1: z - 22, x2: x + 22, z2: z + 22, y: 48 })),
+];
+const LEDGE_CLIMB = 80;        // tallest ledge a zombie pulls itself onto in one go
+const CONTAINER_TOP = 112;
+const REACH_UP = 130;          // vertical reach at a target on a crate or container
+
+function zombieFloorY(x, z, curY, scaleContainers) {
   // The staircase ramp is the climb path — always adopt its height (no step gate)
   // so zombies walk up it instead of getting stuck at the foot of a tall step.
   if (x > STAIR.x1 && x < STAIR.x2 && z > STAIR.zTop && z < STAIR.zBot) {
@@ -119,6 +153,14 @@ function outpostFloorY(x, z, curY) {
   let best = 0;
   for (const f of FLOORS) {
     if (x > f.x1 && x < f.x2 && z > f.z1 && z < f.z2 && f.y <= curY + 40 && f.y > best) best = f.y;
+  }
+  for (const f of LEDGES) {
+    if (x > f.x1 && x < f.x2 && z > f.z1 && z < f.z2 && f.y <= curY + LEDGE_CLIMB && f.y > best) best = f.y;
+  }
+  if (mapVariant && best < CONTAINER_TOP && (scaleContainers || curY >= CONTAINER_TOP - 1)) {
+    for (const f of VARIANT_BLOCKERS) {
+      if (x > f.x1 && x < f.x2 && z > f.z1 && z < f.z2) best = CONTAINER_TOP;
+    }
   }
   return best;
 }
@@ -138,10 +180,10 @@ function pushOutOf(ent, b, r) {
 }
 
 // Push an entity out of any wall — or any still-standing barricade — it has entered.
-function resolveBlocked(ent, r = 20) {
+function resolveBlocked(ent, scaleContainers = false, r = 20) {
   for (const b of BLOCKERS) pushOutOf(ent, b, r);
   for (const b of barricades) if (b.hp > 0) pushOutOf(ent, b, r);
-  if (mapVariant) for (const b of VARIANT_BLOCKERS) pushOutOf(ent, b, r);
+  if (mapVariant && !scaleContainers) for (const b of VARIANT_BLOCKERS) pushOutOf(ent, b, r);
 }
 
 const ZOMBIE_TYPES = {
@@ -158,8 +200,13 @@ const BOMBER_RADIUS = 165, BOMBER_DMG = 65;
 
 const players = new Map();
 const fireZones = []; // molotov fire: { x, y, z, radius, ttl, dps, ownerId, acc }
-const lootItems = []; // floor loot: { id, x, y, z, ttl }
+const lootItems = []; // floor loot: { id, kind, x, y, z, ttl }
 let nextLootId = 1;
+// Map power-ups (deathmatch): seconds until each is back, 0 = there to be taken.
+const pickups = PICKUP_SPOTS.map(spot => ({ ...spot, away: 0 }));
+// Zombie power-ups that work for the whole squad: time (ms) when they run out.
+const squadBoosts = { insta: 0, double: 0 };
+const boostLeft = (kind) => Math.max(0, squadBoosts[kind] - Date.now()) / 1000;
 // Repairable barricades over the outpost doorways (block zombies while hp > 0).
 const barricades = BARRICADES.map(b => ({ ...b, yMin: 0, yMax: 183, hp: BARRICADE_HP, repairT: 0 }));
 // Second-layout shipping containers (mirrors src/world.js CONTAINERS); active only when
@@ -168,8 +215,9 @@ const VARIANT_BLOCKERS = [
   [380, -1030, 520, -770], [-520, -830, -380, -570],
   [620, -460, 900, -340], [-900, -360, -620, -240],
   [130, 290, 410, 410], [-410, 240, -130, 360],
-].map(([x1, z1, x2, z2]) => ({ x1, z1, x2, z2, yMin: 0, yMax: Infinity }));
+].map(([x1, z1, x2, z2]) => ({ x1, z1, x2, z2, yMin: 0, yMax: CONTAINER_TOP - 1 }));
 let mapVariant = false;
+const zombieNav = createZombieNav({ walls: BLOCKERS, containers: VARIANT_BLOCKERS, slabs: FLOORS, stair: STAIR });
 let nextId = 1;
 let matchTimeLeft = MATCH_TIME;
 let matchActive = false;
@@ -194,8 +242,52 @@ function boundedPosition(value, fallback) {
   return Math.max(-20000, Math.min(20000, value));
 }
 
+function isVec3(v) {
+  return Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+}
+
+// Per-match loadout the server keeps track of so it can reject impossible hits.
+function resetLoadout(p) {
+  p.owned = new Set(['knife', 'usp', 'ak']);
+  p.nades = { ...GRENADE_LOADOUT };
+  p.damageUntil = 0; // double damage power-up
+}
+
+// Record a shot. Returns the weapon stats, or null when the gun can't fire (not owned,
+// or faster than its fire rate). Each accepted shot pays for one hit per pellet.
+function registerShot(p, weapon) {
+  const stats = Object.hasOwn(WEAPON_STATS, weapon) ? WEAPON_STATS[weapon] : null;
+  if (!stats || stats.melee || !p.alive) return null;
+  if (matchMode === 'zombies' && !p.owned.has(weapon)) return null;
+  const now = Date.now();
+  // Swapping weapons cancels the bolt/pump cycle, so the draw time is the true lower bound.
+  const interval = Math.min(60000 / stats.rpm, stats.drawT * 700);
+  const next = p.nextShot[weapon] ?? 0;
+  if (next - now > SHOT_JITTER_MS) return null;
+  p.nextShot[weapon] = Math.max(now, next) + interval;
+  p.lastWeapon = weapon;
+  p.hitsLeft = stats.pellets ?? 1;
+  return stats;
+}
+
+// Stats of the shot a reported hit belongs to, or null if there is no such shot.
+function claimHit(p) {
+  if (!(p.hitsLeft > 0)) return null;
+  p.hitsLeft--;
+  return WEAPON_STATS[p.lastWeapon];
+}
+
+function claimMelee(p) {
+  const now = Date.now();
+  if (!p.alive || p.nextMelee - now > SHOT_JITTER_MS) return false;
+  p.nextMelee = Math.max(now, p.nextMelee) + MELEE_INTERVAL_MS;
+  return true;
+}
+
 function ensureTickTimer() {
-  if (!tickTimer) tickTimer = setInterval(gameTick, TICK_MS);
+  if (tickTimer) return;
+  lastTick = performance.now();
+  tickTimer = setInterval(gameTick, TICK_MS);
 }
 
 function pickSpawn(excludeId = null) {
@@ -226,6 +318,7 @@ function publicPlayer(p) {
     ping: p.ping,
     points: p.points || 0,
     down: !!p.down,
+    duck: !!p.duck,
   };
 }
 
@@ -274,6 +367,7 @@ function resetZombieState() {
   zombies.clear();
   fireZones.length = 0;
   lootItems.length = 0;
+  squadBoosts.insta = squadBoosts.double = 0;
   nextLootId = 1;
   nextZombieId = 1;
   for (const b of barricades) { b.hp = BARRICADE_HP; b.repairT = 0; }
@@ -361,6 +455,7 @@ function prepareHumansForZombieRound() {
     p.alive = true;
     p.down = false; p.downedT = 0; p.reviverId = null; p.reviveProg = 0;
     p.weapon = p.weapon || 'ak';
+    p.nades = { ...GRENADE_LOADOUT };
     // Carry on from where you ended last round — heal/revive in place, no teleport
     // back to spawn. (Downed players come back where they fell; the intermission is
     // zombie-free so it's safe.)
@@ -397,7 +492,8 @@ function startZombieMatch() {
   for (const p of joinedPlayers()) {
     p.kills = 0;
     p.deaths = 0;
-    p.points = 500; // starting cash
+    p.points = STARTING_CASH;
+    resetLoadout(p);
     p.hp = 100;
     p.armor = 100;
     p.alive = true;
@@ -437,6 +533,7 @@ function startMatchIfNeeded() {
   matchMode = 'deathmatch';
   mapVariant = Math.random() < 0.5;
   fireZones.length = 0;
+  for (const u of pickups) u.away = 0;
   ensureTickTimer();
   matchTimeLeft = MATCH_TIME;
   for (const p of humans) {
@@ -450,6 +547,7 @@ function startMatchIfNeeded() {
     p.yaw = Math.PI;
     p.pitch = 0;
     p.weapon = 'ak';
+    resetLoadout(p);
   }
   broadcast({ t: 'match_start', mode: 'deathmatch', mapVariant, timeLeft: matchTimeLeft, players: humans.map(publicPlayer) });
 }
@@ -483,7 +581,7 @@ function removePlayer(id) {
   }
 }
 
-function applyDamage(victim, dmg, killer, kind = 'body', armorPen = 0.6) {
+function applyDamage(victim, dmg, killer, kind = 'body', armorPen = 0.6, weapon = killer?.lastWeapon) {
   if (!victim.alive) return;
   if (victim.down) { if (matchMode === 'zombies') victim.downedT = Math.max(0, victim.downedT - 2.5); return; }
   if (victim.hp <= 0) return;
@@ -506,6 +604,7 @@ function applyDamage(victim, dmg, killer, kind = 'body', armorPen = 0.6) {
       return;
     }
     victim.alive = false;
+    victim.damageUntil = 0;
     victim.deaths++;
     if (killer) killer.kills++;
     const hs = kind === 'head';
@@ -515,17 +614,18 @@ function applyDamage(victim, dmg, killer, kind = 'body', armorPen = 0.6) {
       killerName: killer?.name ?? 'World',
       victimId: victim.id,
       victimName: victim.name,
-      weapon: killer?.lastWeapon ?? 'ak',
+      weapon: weapon ?? 'fall',
       hs,
       kills: killer?.kills ?? 0,
     });
-    send(victim.ws, { t: 'you_died', killerId: killer?.id ?? null, killerName: killer?.name ?? 'World', weapon: killer?.lastWeapon ?? null });
+    send(victim.ws, { t: 'you_died', killerId: killer?.id ?? null, killerName: killer?.name ?? 'World', weapon: weapon ?? null });
     if (killer && killer.kills >= FRAG_LIMIT) endMatch('frag');
     setTimeout(() => {
       if (!players.has(victim.id)) return;
       const sp = pickSpawn(victim.id);
       victim.x = sp.x; victim.y = sp.y; victim.z = sp.z;
       victim.hp = 100; victim.armor = 100; victim.alive = true;
+      victim.nades = { ...GRENADE_LOADOUT };
       victim.yaw = Math.PI; victim.pitch = 0;
       send(victim.ws, { t: 'respawn', x: sp.x, y: sp.y, z: sp.z });
       broadcast({ t: 'player_respawn', id: victim.id, x: sp.x, y: sp.y, z: sp.z });
@@ -619,7 +719,8 @@ function bomberExplode(z) {
   }
 }
 
-function killZombie(z, killer) {
+// A nuked zombie just goes: no blast, no loot.
+function killZombie(z, killer, weapon = killer?.lastWeapon) {
   if (!z.alive) return;
   z.alive = false;
   z.hp = 0;
@@ -627,7 +728,7 @@ function killZombie(z, killer) {
   const def = ZOMBIE_TYPES[z.type];
   if (killer) {
     killer.kills += def.score;
-    killer.points = (killer.points || 0) + def.score * ZOMBIE_KILL_MUL;
+    killer.points = (killer.points || 0) + def.score * ZOMBIE_KILL_MUL * (boostLeft('double') ? 2 : 1);
   }
   broadcast({
     t: 'zombie_kill',
@@ -636,24 +737,28 @@ function killZombie(z, killer) {
     killerName: killer?.name ?? 'World',
     type: z.type,
     name: z.name,
+    weapon: weapon ?? 'fall',
     kills: killer?.kills ?? 0,
     points: killer?.points ?? 0,
     zombieState: publicZombieState(),
   });
+  if (weapon === 'nuke') return;
   if (z.type === 'bomber') bomberExplode(z);
-  if (Math.random() < LOOT_CHANCE) spawnLoot(z.x, z.y, z.z);
+  if (Math.random() < DROP_CHANCE) spawnLoot(z.x, z.y, z.z, pickDrop());
 }
 
-function applyZombieHit(shooter, targetId, dmg, part = 'body') {
-  if (matchMode !== 'zombies' || !shooter?.alive) return;
+function zombieInRange(shooter, targetId, maxDist) {
+  if (matchMode !== 'zombies' || !shooter?.alive) return null;
   const z = zombies.get(targetId);
-  if (!z || !z.alive) return;
+  if (!z || !z.alive) return null;
   const dist = Math.hypot(z.x - shooter.x, (z.y + 38) - (shooter.y + 64), z.z - shooter.z);
-  if (dist > 4300) return;
-  const mult = part === 'head' ? 1.65 : part === 'leg' ? 0.75 : 1;
-  z.hp -= Math.max(1, (dmg ?? 30) * mult);
-  shooter.points = (shooter.points || 0) + ZOMBIE_HIT_POINTS; // cash for landing shots
-  if (z.hp <= 0) killZombie(z, shooter);
+  return dist > maxDist ? null : { z, dist };
+}
+
+function applyZombieHit(shooter, z, dmg, weapon) {
+  z.hp -= boostLeft('insta') ? z.hp : Math.max(1, dmg);
+  shooter.points = (shooter.points || 0) + ZOMBIE_HIT_POINTS * (boostLeft('double') ? 2 : 1); // cash for landing shots
+  if (z.hp <= 0) killZombie(z, shooter, weapon);
   else broadcast({ t: 'zombie_hit', id: z.id, hp: z.hp, zombieState: publicZombieState() });
 }
 
@@ -664,7 +769,7 @@ function fragZombies(pos, shooter) {
     const d = Math.hypot(z.x - pos.x, (z.y + 38) - pos.y, z.z - pos.z);
     if (d >= FRAG_RADIUS) continue;
     z.hp -= FRAG_DMG * (1 - d / FRAG_RADIUS);
-    if (z.hp <= 0) killZombie(z, shooter);
+    if (z.hp <= 0) killZombie(z, shooter, 'frag');
     else broadcast({ t: 'zombie_hit', id: z.id, hp: z.hp, zombieState: publicZombieState() });
   }
 }
@@ -684,7 +789,7 @@ function tickFireZones(dt) {
       if (Math.hypot(z.x - f.x, z.z - f.z) < f.radius && Math.abs(z.y - f.y) < 130) {
         z.hp -= dmg;
         const owner = players.get(f.ownerId);
-        if (z.hp <= 0) killZombie(z, owner && owner.alive ? owner : null);
+        if (z.hp <= 0) killZombie(z, owner && owner.alive ? owner : null, 'molotov');
         else broadcast({ t: 'zombie_hit', id: z.id, hp: z.hp, zombieState: publicZombieState() });
       }
     }
@@ -693,18 +798,55 @@ function tickFireZones(dt) {
       if (matchMode === 'zombies' && v.id !== f.ownerId) continue; // no friendly fire in co-op
       if (Math.hypot(v.x - f.x, v.z - f.z) < f.radius && Math.abs(v.y - f.y) < 140) {
         const owner = players.get(f.ownerId);
-        applyDamage(v, dmg, (matchMode !== 'zombies' && owner && owner.id !== v.id) ? owner : null, 'fall', 1);
+        applyDamage(v, dmg, (matchMode !== 'zombies' && owner && owner.id !== v.id) ? owner : null, 'fall', 1, 'molotov');
       }
     }
   }
 }
 
-// Floor loot — ammo crates that drop where zombies die and despawn after a while.
-function spawnLoot(x, y, z) {
+// Floor loot — drops where zombies die and despawns after a while.
+function spawnLoot(x, y, z, kind) {
   if (lootItems.length >= LOOT_MAX) return;
-  const loot = { id: nextLootId++, x, y, z, ttl: LOOT_TTL };
+  const loot = { id: nextLootId++, kind, x, y, z, ttl: LOOT_TTL };
   lootItems.push(loot);
-  broadcast({ t: 'loot_spawn', loot: { id: loot.id, x, y, z } });
+  broadcast({ t: 'loot_spawn', loot: { id: loot.id, kind, x, y, z } });
+}
+
+// Someone picked up a zombie drop.
+function grantDrop(p, kind) {
+  const drop = DROPS[kind];
+  if (!drop.squad) {
+    if (kind === 'health') p.hp = Math.min(100, p.hp + drop.amount);
+    send(p.ws, { t: 'power', kind, hp: p.hp });
+    return;
+  }
+  if (kind in squadBoosts) squadBoosts[kind] = Date.now() + drop.dur * 1000;
+  if (kind === 'maxammo') for (const o of joinedPlayers()) o.nades = { ...GRENADE_LOADOUT };
+  if (kind === 'nuke') {
+    for (const z of [...zombies.values()]) killZombie(z, null, 'nuke');
+    for (const o of joinedPlayers()) o.points = (o.points || 0) + drop.points;
+  }
+  broadcast({ t: 'power', kind, dur: drop.dur });
+}
+
+// Map power-ups come back a while after being taken.
+function tickPickups(dt) {
+  for (const u of pickups) {
+    if (u.away <= 0) continue;
+    u.away -= dt;
+    if (u.away <= 0) { u.away = 0; broadcast({ t: 'pickup_back', id: u.id }); }
+  }
+}
+
+function takePickup(p, u) {
+  if (u.kind === 'health' ? p.hp >= 100 : u.kind === 'armor' && p.armor >= 100) return;
+  const def = PICKUPS[u.kind];
+  u.away = def.respawn;
+  if (u.kind === 'health') p.hp = Math.min(100, p.hp + def.amount);
+  if (u.kind === 'armor') p.armor = 100;
+  if (u.kind === 'damage') p.damageUntil = Date.now() + def.dur * 1000;
+  send(p.ws, { t: 'power', kind: u.kind, dur: def.dur, hp: p.hp, armor: p.armor });
+  broadcast({ t: 'pickup_taken', id: u.id });
 }
 
 function tickLoot(dt) {
@@ -744,14 +886,14 @@ function tickBarricades(dt) {
 
 function validateHit(shooter, targetId, maxDist = 4200) {
   const target = players.get(targetId);
-  if (!target || !shooter || shooter.id === targetId) return null;
+  if (!target || !target.joined || !shooter || shooter.id === targetId) return null;
   if (!target.alive || !shooter.alive) return null;
   const dx = target.x - shooter.x;
   const dy = (target.y + 64) - (shooter.y + 64);
   const dz = target.z - shooter.z;
   const dist = Math.hypot(dx, dy, dz);
   if (dist > maxDist) return null;
-  return target;
+  return { target, dist };
 }
 
 // Pick a victim for one zombie. Favours the nearest human, but spreads the horde
@@ -830,35 +972,26 @@ function updateZombies(dt) {
     const rdist = Math.max(1, Math.hypot(rdx, rdz));
     const dy = target.y - z.y;
 
-    // When the target is on another floor, route over the staircase instead of
-    // walking straight at them and getting stuck under/over the slab.
-    const onRamp = z.x > STAIR.x1 - 24 && z.x < STAIR.x2 + 24 && z.z > STAIR.zTop && z.z < STAIR.zBot + 36;
-    const climbUp = dy > 15 && z.y < 190;   // keep routing to the top until fully on the slab
-    const climbDown = dy < -15 && z.y > 25;
-    const climbing = climbUp || climbDown;
-    let gx = target.x, gz = target.z;
-    if (climbUp) {
-      // Reach the foot of the stairs, then drive to the top — never send a
-      // half-climbed zombie back down (that caused it to walk off the side).
-      const mounted = z.y > 15 || onRamp || Math.hypot(z.x - STAIR.baseX, z.z - STAIR.baseZ) < 130;
-      gx = mounted ? STAIR.topX : STAIR.baseX;
-      gz = mounted ? STAIR.topZ : STAIR.baseZ;
-    } else if (climbDown) {
-      gx = STAIR.baseX; gz = STAIR.baseZ; // walk back down the ramp to ground
-    }
-    const gdx = gx - z.x, gdz = gz - z.z;
+    // Head straight for the victim when nothing is in the way, else follow the route there.
+    const upstairs = zombieNav.layerOf(target) || zombieNav.layerOf(z);
+    // Containers normally block the way; they get climbed only to reach someone on top.
+    const scaleContainers = mapVariant && !upstairs && target.y > CONTAINER_TOP - 12;
+    const avoidContainers = mapVariant && !scaleContainers;
+    const direct = zombieNav.clearLine(z, target, avoidContainers);
+    const goal = (!direct && zombieNav.nextPoint(z, target, avoidContainers)) || target;
+    const gdx = goal.x - z.x, gdz = goal.z - z.z;
     const gdist = Math.max(1, Math.hypot(gdx, gdz));
     const nx = gdx / gdist, nz = gdz / gdist;
 
     // Arc the approach so the horde fans out and encircles; the curve straightens
     // out as it closes in.
-    const curve = z.surroundAngle * Math.min(1, gdist / 700);
+    const curve = direct ? z.surroundAngle * Math.min(1, gdist / 700) : 0;
     const cs = Math.cos(curve), sn = Math.sin(curve);
     let mx = nx * cs - nz * sn;
     let mz = nx * sn + nz * cs;
 
     // Runners weave from side to side; brutes (small angle) march straight.
-    if (z.type === 'runner') {
+    if (z.type === 'runner' && direct) {
       z.strafePhase += dt * 3.6;
       const s = Math.sin(z.strafePhase) * 0.5 * z.strafeDir;
       mx += -mz * s; mz += nx * s;
@@ -882,14 +1015,13 @@ function updateZombies(dt) {
     mx += sepX * sepW; mz += sepZ * sepW;
     const ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
 
-    // Face the heading while routing to the stairs, else face the victim.
-    z.yaw = climbing ? Math.atan2(-mx, -mz) : Math.atan2(-rdx, -rdz);
+    // Face the heading while finding a way there, else face the victim.
+    z.yaw = !direct ? Math.atan2(-mx, -mz) : Math.atan2(-rdx, -rdz);
 
-    // Decide whether to advance. Spitters hold a firing range; while climbing,
-    // push toward the stair anchor until reached.
+    // Decide whether to advance. Spitters hold a firing range once they can see the victim.
     let move;
-    if (climbing) {
-      move = gdist > 26 ? 1 : 0;
+    if (!direct) {
+      move = 1;
     } else if (z.type === 'spitter' || z.type === 'summoner') {
       if (rdist > def.attackRange * 0.92) move = 1;
       else if (rdist < def.attackRange * 0.55) move = -0.85;
@@ -898,9 +1030,8 @@ function updateZombies(dt) {
       move = rdist > def.attackRange * 0.85 ? 1 : 0;
     }
 
-    const ox = z.x, oz = z.z;
     if (move !== 0) {
-      const nearSlow = (move > 0 && !climbing && rdist < 130) ? 0.5 : 1;
+      const nearSlow = (move > 0 && direct && rdist < 130) ? 0.5 : 1;
       z.x += mx * def.speed * move * nearSlow * dt;
       z.z += mz * def.speed * move * nearSlow * dt;
     } else {
@@ -911,31 +1042,17 @@ function updateZombies(dt) {
 
     z.x = Math.max(-1540, Math.min(1540, z.x));
     z.z = Math.max(-1140, Math.min(1140, z.z));
-    resolveBlocked(z);
-
-    // Wall-follow: if a wall cancelled most of our advance, slide along it toward
-    // the goal so the horde funnels through doorways instead of pressing the wall.
-    if (move > 0) {
-      const advance = (z.x - ox) * mx + (z.z - oz) * mz;
-      if (advance < def.speed * move * dt * 0.35) {
-        const toGx = gx - z.x, toGz = gz - z.z;
-        const useLeft = (-mz * toGx + mx * toGz) >= 0;
-        const tx = useLeft ? -mz : mz, tz = useLeft ? mx : -mx;
-        z.x += tx * def.speed * 0.75 * dt;
-        z.z += tz * def.speed * 0.75 * dt;
-        z.x = Math.max(-1540, Math.min(1540, z.x));
-        z.z = Math.max(-1140, Math.min(1140, z.z));
-        resolveBlocked(z);
-      }
-    }
+    resolveBlocked(z, scaleContainers);
 
     // Adopt the floor height beneath us — climb the staircase, stand on the slab.
     // Clamp so a tall step is walked up over a few ticks, never teleported onto.
-    const fy = outpostFloorY(z.x, z.z, z.y);
+    const fy = zombieFloorY(z.x, z.z, z.y, scaleContainers);
     z.y += Math.max(-32, Math.min(10, fy - z.y));
 
-    // Only bite when actually next to the victim and on the same level.
-    if (!climbing && rdist <= def.attackRange && Math.abs(dy) < 90 && z.attackCd <= 0) {
+    // Only attack with a clear line to the victim. The outpost slab separates its two
+    // levels; anywhere else a zombie can reach up at someone perched above it.
+    const reach = upstairs ? 90 : REACH_UP;
+    if (direct && rdist <= def.attackRange && Math.abs(dy) < reach && z.attackCd <= 0) {
       if (def.explodes) { killZombie(z, null); continue; } // bomber detonates on contact
       z.attackCd = def.attackCd;
       const ranged = z.type === 'spitter' || z.type === 'summoner';
@@ -954,12 +1071,14 @@ function updateZombies(dt) {
 function handleMessage(ws, raw) {
   let msg;
   try { msg = JSON.parse(raw); } catch { return; }
+  if (!msg || typeof msg !== 'object') return;
   const p = [...players.values()].find(x => x.ws === ws);
   if (!p) return;
+  if (msg.t === 'join' ? p.joined : !p.joined) return; // join exactly once, before anything else
 
   switch (msg.t) {
     case 'join': {
-      const name = String(msg.name || 'Player').slice(0, 20).trim() || 'Player';
+      const name = (typeof msg.name === 'string' ? msg.name : '').slice(0, 20).trim() || 'Player';
       const requestedMode = msg.mode === 'zombies' ? 'zombies' : 'deathmatch';
       const activePlayers = joinedPlayers();
       if (matchActive && activePlayers.length > 0 && matchMode !== requestedMode) {
@@ -977,6 +1096,8 @@ function handleMessage(ws, raw) {
       p.mode = matchMode;
       p.joined = true;
       p.ping = 0;
+      p.points = matchMode === 'zombies' ? STARTING_CASH : 0; // late joiners get the same start
+      resetLoadout(p);
       const sp = pickSpawn(p.id);
       p.x = sp.x; p.y = sp.y; p.z = sp.z;
       send(ws, {
@@ -989,11 +1110,13 @@ function handleMessage(ws, raw) {
         timeLeft: matchTimeLeft,
         zombies: matchMode === 'zombies' ? [...zombies.values()].map(publicZombie) : [],
         zombieState: matchMode === 'zombies' ? publicZombieState() : null,
-        loot: matchMode === 'zombies' ? lootItems.map(l => ({ id: l.id, x: l.x, y: l.y, z: l.z })) : [],
+        loot: matchMode === 'zombies' ? lootItems.map(l => ({ id: l.id, kind: l.kind, x: l.x, y: l.y, z: l.z })) : [],
         barricades: matchMode === 'zombies' ? publicBarricades() : [],
+        pickupsTaken: pickups.filter(u => u.away > 0).map(u => u.id),
         mapVariant,
       });
       broadcast({ t: 'player_join', mode: matchMode, player: publicPlayer(p) }, p);
+      for (const kind in squadBoosts) if (matchActive && boostLeft(kind)) send(ws, { t: 'power', kind, dur: boostLeft(kind) });
       startMatchIfNeeded();
       break;
     }
@@ -1005,36 +1128,45 @@ function handleMessage(ws, raw) {
       }
       p.yaw = finiteOr(msg.yaw, p.yaw);
       p.pitch = finiteOr(msg.pitch, p.pitch);
-      p.weapon = String(msg.weapon || p.weapon).slice(0, 24);
-      p.lastWeapon = p.weapon;
+      if (Object.hasOwn(WEAPON_STATS, msg.weapon)) p.weapon = msg.weapon;
+      p.duck = !!msg.duck;
       if (msg.ping != null) p.ping = Math.max(0, Math.min(999, finiteOr(msg.ping, p.ping)));
       break;
     }
     case 'fire': {
-      p.lastWeapon = msg.weapon ?? p.weapon;
+      if (!isVec3(msg.origin) || !isVec3(msg.dir) || (msg.muzzle != null && !isVec3(msg.muzzle))) return;
+      if (!registerShot(p, msg.weapon)) return;
       broadcast({ t: 'fire', fromId: p.id, origin: msg.origin, dir: msg.dir, weapon: msg.weapon, muzzle: msg.muzzle }, p);
       break;
     }
     case 'hit': {
       if (matchMode === 'zombies') return;
-      const target = validateHit(p, msg.targetId);
-      if (!target) return;
-      applyDamage(target, msg.dmg ?? 30, p, msg.part === 'head' ? 'head' : 'body', msg.armorPen ?? 0.6);
+      const stats = claimHit(p);
+      const hit = stats && validateHit(p, msg.targetId);
+      if (!hit) return;
+      const dmg = bulletDamage(stats, PLAYER_PART_MULT[msg.part] ?? 1, hit.dist) * (p.damageUntil > Date.now() ? DAMAGE_MUL : 1);
+      applyDamage(hit.target, dmg, p, msg.part === 'head' ? 'head' : 'body', stats.armorPen);
       break;
     }
     case 'zombie_hit': {
-      applyZombieHit(p, msg.targetId, msg.dmg ?? 30, msg.part);
+      const stats = claimHit(p);
+      const hit = stats && zombieInRange(p, msg.targetId, 4300);
+      if (!hit) return;
+      applyZombieHit(p, hit.z, bulletDamage(stats, ZOMBIE_PART_MULT[msg.part] ?? 1, hit.dist));
       break;
     }
     case 'melee': {
+      if (!claimMelee(p)) return;
+      const hs = msg.part === 'head';
+      const dmg = msg.heavy ? WEAPON_STATS.knife.heavyDmg : WEAPON_STATS.knife.dmg;
       if (matchMode === 'zombies') {
-        applyZombieHit(p, msg.targetId, msg.dmg ?? 40, msg.part);
+        const hit = zombieInRange(p, msg.targetId, MELEE_RANGE);
+        if (hit) applyZombieHit(p, hit.z, dmg * (hs ? MELEE_HEAD_MULT.zombie : 1), 'knife');
         return;
       }
-      const target = validateHit(p, msg.targetId, 120);
-      if (!target) return;
-      const hs = msg.part === 'head';
-      applyDamage(target, (msg.dmg ?? 40) * (hs ? 1.5 : 1), p, hs ? 'head' : 'body', 1);
+      const hit = validateHit(p, msg.targetId, MELEE_RANGE);
+      if (!hit) return;
+      applyDamage(hit.target, dmg * (hs ? MELEE_HEAD_MULT.player : 1) * (p.damageUntil > Date.now() ? DAMAGE_MUL : 1), p, hs ? 'head' : 'body', 1, 'knife');
       break;
     }
     case 'grenade': {
@@ -1043,7 +1175,10 @@ function handleMessage(ws, raw) {
       const py = finiteOr(msg.pos?.[1], p.y + 40);
       const pz = boundedPosition(msg.pos?.[2], p.z);
       if (Math.hypot(px - p.x, pz - p.z) > 3000) return; // sanity: near the thrower
-      if (msg.kind === 'molotov') {
+      const kind = msg.kind === 'molotov' ? 'molotov' : 'frag';
+      if (!(p.nades[kind] > 0)) return;
+      p.nades[kind]--;
+      if (kind === 'molotov') {
         fireZones.push({ x: px, y: py, z: pz, radius: MOLOTOV_RADIUS, ttl: MOLOTOV_DUR, dps: MOLOTOV_DPS, ownerId: p.id, acc: 0 });
         broadcast({ t: 'fx_fire', pos: [px, py, pz], dur: MOLOTOV_DUR }, p);
       } else {
@@ -1055,7 +1190,7 @@ function handleMessage(ws, raw) {
           for (const v of joinedPlayers()) {
             if (!v.alive) continue;
             const d = Math.hypot(v.x - px, (v.y + 32) - py, v.z - pz);
-            if (d < FRAG_RADIUS) applyDamage(v, FRAG_DMG * (1 - d / FRAG_RADIUS), v.id === p.id ? null : p, 'body', 0.5);
+            if (d < FRAG_RADIUS) applyDamage(v, FRAG_DMG * (1 - d / FRAG_RADIUS), v.id === p.id ? null : p, 'body', 0.5, 'frag');
           }
         }
         broadcast({ t: 'fx_explode', kind: 'frag', pos: [px, py, pz] }, p);
@@ -1076,6 +1211,7 @@ function handleMessage(ws, raw) {
       } else {
         let item = spot.item;
         if (item === 'box') item = BOX_POOL[Math.floor(Math.random() * BOX_POOL.length)];
+        p.owned.add(item);
         send(ws, { t: 'buy_ok', item, points: p.points, spot: spot.id, label: spot.label });
       }
       break;
@@ -1099,14 +1235,22 @@ function handleMessage(ws, raw) {
       break;
     }
     case 'loot_get': {
-      if (matchMode !== 'zombies' || !p.alive) return;
+      if (matchMode !== 'zombies' || !p.alive || p.down) return;
       const idx = lootItems.findIndex(l => l.id === msg.id);
       if (idx < 0) return;
       const l = lootItems[idx];
       if (Math.hypot(p.x - l.x, p.z - l.z) > LOOT_RADIUS + 30 || Math.abs(p.y - l.y) > 140) return;
+      if (l.kind === 'health' && p.hp >= 100) return;
       lootItems.splice(idx, 1);
       broadcast({ t: 'loot_taken', id: l.id });
-      send(ws, { t: 'loot_grant', kind: 'ammo' });
+      grantDrop(p, l.kind);
+      break;
+    }
+    case 'pickup_get': {
+      if (matchMode === 'zombies' || !matchActive || !p.alive) return;
+      const u = pickups.find(x => x.id === msg.id);
+      if (!u || u.away > 0 || Math.hypot(p.x - u.x, p.z - u.z) > PICKUP_RADIUS + 60 || Math.abs(p.y - u.y) > 100) return;
+      takePickup(p, u);
       break;
     }
     case 'ping': {
@@ -1119,6 +1263,8 @@ function handleMessage(ws, raw) {
 }
 
 function gameTick() {
+  const now = performance.now(), elapsed = Math.min(0.5, (now - lastTick) / 1000);
+  lastTick = now;
   if (!matchActive) return;
   tickFireZones(TICK_MS / 1000);
   tickLoot(TICK_MS / 1000);
@@ -1136,7 +1282,8 @@ function gameTick() {
     });
     return;
   }
-  matchTimeLeft -= TICK_MS / 1000;
+  tickPickups(elapsed);
+  matchTimeLeft -= elapsed;
   if (matchTimeLeft <= 0) {
     endMatch('time');
     return;
@@ -1181,7 +1328,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, maxPayload: MAX_MESSAGE_BYTES });
 
 wss.on('connection', (ws) => {
   if (players.size >= MAX_PLAYERS) {
@@ -1196,10 +1343,15 @@ wss.on('connection', (ws) => {
     hp: 100, armor: 100, alive: true,
     kills: 0, deaths: 0, weapon: 'ak', lastWeapon: 'ak', ping: 0, points: 0,
     down: false, downedT: 0, reviverId: null, reviveProg: 0, reviveMsgT: 0,
+    nextShot: {}, hitsLeft: 0, nextMelee: 0,
   };
+  resetLoadout(player);
   players.set(id, player);
 
-  ws.on('message', (data) => handleMessage(ws, data));
+  ws.on('message', (data) => {
+    // One bad message must never take the match down for everyone else.
+    try { handleMessage(ws, data); } catch (err) { console.error('Dropped a bad message:', err.message); }
+  });
   ws.on('close', () => removePlayer(id));
   ws.on('error', () => removePlayer(id));
 });

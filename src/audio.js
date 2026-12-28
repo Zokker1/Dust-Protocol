@@ -1,6 +1,23 @@
-// All sound is synthesized with WebAudio — no asset files. Positional sounds are
-// panned/attenuated against the listener basis that main.js updates every frame.
+// Sound effects are short recordings made with ElevenLabs (assets/audio/sfx/<name>_<take>.mp3).
+// Until a recording has loaded, and for the few names without one, the same sound is synthesized
+// with WebAudio. Positional sounds are panned/attenuated against the listener basis that main.js
+// updates every frame.
 import { clamp } from './utils.js';
+
+const SFX_DIR = './assets/audio/sfx/';
+// name: [takes, gain, random pitch change]. The files are all equally loud; the balance is set here.
+const SFX = {
+  shot_ak: [2, 0.7, 0.03], shot_m4: [2, 0.58, 0.03], shot_awp: [3, 1.35, 0.02], shot_deagle: [2, 0.95, 0.03],
+  shot_usp: [2, 0.28, 0.04], shot_nova: [3, 1.15, 0.03], shot_mp9: [3, 0.36, 0.04], shot_m249: [2, 0.7, 0.04],
+  pump: [2, 0.25, 0.04], magout: [3, 0.12, 0.05], magin: [2, 0.18, 0.05], bolt: [2, 0.14, 0.05], draw: [3, 0.1, 0.06],
+  knife_swing: [3, 0.16, 0.08], knife_hit: [2, 0.5, 0.06], knife_wall: [2, 0.2, 0.06],
+  hit: [4, 0.38, 0.06], dink: [2, 0.5, 0.03], kill: [2, 0.32, 0.02], death: [4, 0.42, 0.06],
+  step: [4, 0.1, 0.1], land: [2, 0.16, 0.06], slide: [2, 0.16, 0.05], mantle: [3, 0.16, 0.06],
+  impact: [4, 0.13, 0.12], whiz: [3, 0.12, 0.12], poof: [2, 0.28, 0.08], explosion: [3, 2.0, 0.05], fire: [4, 0.07, 0.08],
+  nade_throw: [2, 0.13, 0.05], nade_bounce: [3, 0.18, 0.08],
+  power: [2, 0.28, 0], streak: [2, 0.22, 0], buy: [2, 0.2, 0], go: [2, 0.25, 0], win: [2, 0.45, 0], lose: [2, 0.42, 0],
+  zombie_groan: [4, 0.24, 0.1], zombie_attack: [3, 0.36, 0.08], zombie_round: [2, 0.45, 0],
+};
 
 export class AudioSys {
   constructor() {
@@ -11,6 +28,35 @@ export class AudioSys {
     this.menuMusic = null;
     this.menuMusicSrc = '';
     this.menuMusicStarted = false;
+    this.files = new Map();   // file name -> encoded bytes, waiting for the audio context
+    this.samples = {};        // name -> { takes: [AudioBuffer], last, t, n }
+  }
+
+  // Fetches the recordings in the background; init() decodes them once sound is allowed.
+  async preload() {
+    const names = Object.entries(SFX).flatMap(([name, [takes]]) => Array.from({ length: takes }, (_, i) => `${name}_${i + 1}`));
+    const next = async () => {
+      for (let file; (file = names.shift());) {
+        try {
+          const res = await fetch(`${SFX_DIR}${file}.mp3`, { priority: 'low' });
+          if (!res.ok) continue;
+          this.files.set(file, await res.arrayBuffer());
+          if (this.ctx) await this._decode(file);
+        } catch { /* the synthesized sound is used instead */ }
+      }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+  }
+
+  async _decode(file) {
+    const bytes = this.files.get(file);
+    if (!bytes) return;
+    this.files.delete(file);
+    try {
+      const buffer = await this.ctx.decodeAudioData(bytes);
+      const name = file.slice(0, file.lastIndexOf('_'));
+      (this.samples[name] ??= { takes: [], last: -1, t: -1, n: 0 }).takes.push(buffer);
+    } catch { /* the synthesized sound is used instead */ }
   }
 
   init() {
@@ -29,6 +75,7 @@ export class AudioSys {
     const d = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     this.startWind();
+    for (const file of [...this.files.keys()]) this._decode(file);
   }
 
   setMenuMusic(src) {
@@ -120,8 +167,30 @@ export class AudioSys {
     o.start(t); o.stop(t + dur + 0.05);
   }
 
-  play(name, pos = null) {
-    if (!this.ctx) return;
+  // Plays a recording of `name`, never the same take twice in a row. False if there is none yet.
+  _sample(name, pos, rate) {
+    const s = this.samples[name];
+    if (!s) return false;
+    const [, gain, spread] = SFX[name], now = this.ctx.currentTime;
+    if (now - s.t > 0.03) { s.t = now; s.n = 0; }
+    s.n++;
+    // A shotgun blast lands up to nine hits in one frame: a few, each softer, are enough.
+    const crowd = name.startsWith('shot_') ? 1 : s.n;
+    if (crowd > 3) return true;
+    let i = Math.floor(Math.random() * s.takes.length);
+    if (i === s.last) i = (i + 1) % s.takes.length;
+    s.last = i;
+    const src = this.ctx.createBufferSource();
+    src.buffer = s.takes[i];
+    src.playbackRate.value = rate * (1 + (Math.random() * 2 - 1) * spread);
+    src.connect(this._bus(pos, gain / crowd));
+    src.start();
+    return true;
+  }
+
+  // `rate` changes the pitch of a recording: below 1 is deeper and slower.
+  play(name, pos = null, rate = 1) {
+    if (!this.ctx || this._sample(name, pos, rate)) return;
     const b = (g = 1) => this._bus(pos, g);
     switch (name) {
       case 'shot_ak': {
@@ -162,6 +231,19 @@ export class AudioSys {
         this._noise(o, { dur: 0.2, freq: 420, q: 0.45, gain: 1.15 });
         this._noise(o, { dur: 0.04, freq: 1800, q: 0.9, gain: 0.55 });
         this._tone(o, { f0: 95, f1: 42, dur: 0.18, type: 'triangle', gain: 1.0 });
+        break;
+      }
+      case 'shot_mp9': {
+        const o = b(0.7);
+        this._noise(o, { dur: 0.07, freq: 1700, q: 0.9, gain: 0.85 });
+        this._tone(o, { f0: 230, f1: 95, dur: 0.06, type: 'triangle', gain: 0.55 });
+        break;
+      }
+      case 'shot_m249': {
+        const o = b(0.95);
+        this._noise(o, { dur: 0.15, freq: 700, q: 0.6, gain: 1.0 });
+        this._noise(o, { dur: 0.03, freq: 2800, q: 1, gain: 0.5 });
+        this._tone(o, { f0: 130, f1: 48, dur: 0.13, type: 'triangle', gain: 1.0 });
         break;
       }
       case 'pump': {
@@ -209,6 +291,24 @@ export class AudioSys {
         this._noise(o, { dur: 0.09, freq: 380, q: 0.8, type: 'lowpass', gain: 0.9 });
         break;
       }
+      case 'slide': this._noise(b(0.5), { dur: 0.42, freq: 620, q: 0.7, gain: 0.55, attack: 0.03, rate: 0.8 }); break;
+      case 'mantle': {
+        const o = b(0.5);
+        this._noise(o, { dur: 0.1, freq: 420, q: 0.8, type: 'lowpass', gain: 0.9 });
+        this._noise(o, { dur: 0.12, freq: 900, q: 1, gain: 0.35, attack: 0.12 });
+        break;
+      }
+      case 'power': {
+        const o = b(0.6);
+        [523, 659, 784, 1046].forEach((f0, i) => this._tone(o, { f0, dur: 0.1, type: 'triangle', gain: 0.35, delay: i * 0.055 }));
+        break;
+      }
+      case 'streak': {
+        const o = b(0.6);
+        [659, 880, 1175].forEach((f0, i) => this._tone(o, { f0, dur: 0.13, type: 'square', gain: 0.12, delay: i * 0.08 }));
+        break;
+      }
+      case 'poof': this._noise(b(0.5), { dur: 0.22, freq: 520, q: 0.6, gain: 0.5, attack: 0.02, rate: 1.1 }); break;
       case 'impact': this._noise(b(0.45), { dur: 0.05, freq: 900 + Math.random() * 1500, q: 1.2, gain: 0.55, rate: 0.9 + Math.random() * 0.5 }); break;
       case 'whiz': this._noise(b(0.3), { dur: 0.08, freq: 4200, q: 6, gain: 0.3, attack: 0.015, rate: 1.6 }); break;
       case 'magout': this._noise(b(0.5), { dur: 0.03, freq: 1600, q: 3, gain: 0.5 }); break;

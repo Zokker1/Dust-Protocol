@@ -1,79 +1,26 @@
 // Remote human players: CT-colored models with hitboxes, position interpolation.
 import * as THREE from 'three';
-import { clamp, lerp } from './utils.js';
+import { clamp, disposeModel } from './utils.js';
+import { SoldierModel, allyMarker } from './characters.js';
+import { BLOOD } from './effects.js';
 
-function buildRemoteModel() {
-  const g = new THREE.Group();
-  const mat = (c, r = 0.85) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: 0.05 });
-  const parts = {};
-
-  const mkLeg = (x) => {
-    const geo = new THREE.BoxGeometry(10, 30, 10);
-    geo.translate(0, -15, 0);
-    const m = new THREE.Mesh(geo, mat(0x3a4a5c));
-    m.position.set(x, 30, 0);
-    g.add(m);
-    return m;
-  };
-  parts.legL = mkLeg(-6.5);
-  parts.legR = mkLeg(6.5);
-
-  parts.torso = new THREE.Mesh(new THREE.BoxGeometry(26, 28, 15), mat(0x4a6a8a));
-  parts.torso.position.set(0, 44, 0);
-  g.add(parts.torso);
-  parts.vest = new THREE.Mesh(new THREE.BoxGeometry(27, 17, 16), mat(0x2e4a62));
-  parts.vest.position.set(0, 46, 0);
-  g.add(parts.vest);
-
-  parts.head = new THREE.Mesh(new THREE.BoxGeometry(12, 12, 12), mat(0xc8b090));
-  parts.head.position.set(0, 64, 0);
-  g.add(parts.head);
-  const helmet = new THREE.Mesh(new THREE.BoxGeometry(13, 5, 13), mat(0x5a7a9a));
-  helmet.position.set(0, 68.5, 0);
-  g.add(helmet);
-
-  const mkArm = (x) => {
-    const geo = new THREE.BoxGeometry(6, 6, 22);
-    geo.translate(0, 0, -9);
-    const m = new THREE.Mesh(geo, mat(0x3d5a72));
-    m.position.set(x, 52, 0);
-    m.rotation.set(-0.12, x > 0 ? 0.18 : -0.18, 0);
-    g.add(m);
-    return m;
-  };
-  parts.armL = mkArm(-9);
-  parts.armR = mkArm(9);
-
-  const gunGeo = new THREE.BoxGeometry(3, 4.5, 26);
-  gunGeo.translate(0, 0, -13);
-  parts.gun = new THREE.Mesh(gunGeo, mat(0x22242a, 0.4));
-  parts.gun.position.set(2.5, 50, -4);
-  g.add(parts.gun);
-  parts.muzzleRef = new THREE.Object3D();
-  parts.muzzleRef.position.set(0, 0, -26);
-  parts.gun.add(parts.muzzleRef);
-
-  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  return { group: g, parts };
-}
+const DUCK_SCALE = 0.75; // crouching and sliding players are drawn, and hit, this much lower
 
 class RemotePlayer {
   constructor(id, name, manager) {
     this.id = id;
     this.name = name;
     this.mgr = manager;
-    const { group, parts } = buildRemoteModel();
-    this.group = group;
-    this.parts = parts;
-    this.hitParts = [
-      [parts.head, 4, 'head'],
-      [parts.torso, 1, 'torso'], [parts.vest, 1, 'torso'],
-      [parts.armL, 1, 'arm'], [parts.armR, 1, 'arm'],
-      [parts.legL, 0.75, 'leg'], [parts.legR, 0.75, 'leg'],
-    ];
-    for (const [mesh, mult, part] of this.hitParts) {
-      mesh.userData = { remote: this, mult, part };
-    }
+    // blue for teammates, red for opponents
+    const coop = manager.game.net.mode === 'zombies';
+    this.model = new SoldierModel(coop ? 'ct' : 't', id % (coop ? 2 : 3), { remote: this });
+    this.group = this.model.group;
+    this.parts = this.model.parts;
+    this.hitParts = this.model.hitParts;
+    this.marker = allyMarker();
+    this.group.add(this.marker);
+    this.walkCycle = 0;
+    this.duck = false;
 
     this.pos = new THREE.Vector3();
     this.targetPos = new THREE.Vector3();
@@ -105,9 +52,11 @@ class RemotePlayer {
     this.deaths = data.deaths;
     this.ping = data.ping;
     this.weaponId = data.weapon || 'ak';
+    this.model.setWeapon(this.weaponId);
     this.lastUpdate = performance.now();
     const wasDown = this.down;
     this.down = !!data.down;
+    this.duck = !!data.duck;
     if (this.down && !wasDown) this.fallDir = Math.random() < 0.5 ? -1 : 1;
 
     if (data.alive && !this.alive) {
@@ -134,12 +83,19 @@ class RemotePlayer {
       const k = Math.min(1, this.deadT / 0.3);
       this.group.rotation.z = this.fallDir * k * Math.PI / 2;
       this.group.position.copy(this.pos);
-      if (this.deadT > 2.2) this.group.visible = false;
+      if (this.deadT > 2.2 && this.group.visible) {
+        this.group.visible = false;
+        this.mgr.game.effects.poof(this.pos, BLOOD, 0.7);
+      }
       return;
     }
 
     const t = clamp(dt * 14, 0, 1);
+    const fromX = this.pos.x, fromZ = this.pos.z;
     this.pos.lerp(this.targetPos, t);
+    const speed = Math.hypot(this.pos.x - fromX, this.pos.z - fromZ) / Math.max(dt, 1e-3);
+    this.walkCycle += Math.min(speed, 260) * dt * 0.05;
+    this.model.setStride(this.down ? 0 : Math.min(1, speed / 200) * Math.sin(this.walkCycle));
     let dy = ((this.targetYaw - this.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
     this.yaw += dy * t;
 
@@ -147,11 +103,14 @@ class RemotePlayer {
     this.group.rotation.y = this.yaw;
     this.group.rotation.z = this.down ? this.fallDir * 1.35 : 0; // lie flat when downed
     this.group.visible = true;
+    const low = this.duck && !this.down ? DUCK_SCALE : 1;
+    this.group.scale.y += (low - this.group.scale.y) * Math.min(1, dt * 14);
+    this.marker.visible = this.mgr.game.matchMode === 'zombies';
 
     if (this.hitFlash > 0) {
       this.hitFlash -= dt;
       const e = Math.max(0, this.hitFlash) * 6;
-      for (const [mesh] of this.hitParts) mesh.material.emissive?.setRGB(e * 0.3, e * 0.5, e);
+      this.model.flash(e * 0.3, e * 0.5, e);
     }
 
     // spotted on radar when visible
@@ -190,6 +149,7 @@ export class RemotePlayerManager {
     const r = this.remotes.get(id);
     if (!r) return;
     this.game.scene.remove(r.group);
+    disposeModel(r.group);
     this.remotes.delete(id);
   }
 

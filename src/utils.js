@@ -29,6 +29,17 @@ export function fmtTime(s) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+// Player names come from other people: never put them into innerHTML unescaped.
+const HTML_ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+export const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c => HTML_ESC[c]);
+
+// Free the GPU buffers a model owns. Geometries and materials used by several are marked shared.
+export function disposeModel(group) {
+  group.traverse(o => {
+    for (const res of [o.geometry, o.material]) if (res && !res.userData.shared) res.dispose();
+  });
+}
+
 // Axis-aligned box: { minX, minY, minZ, maxX, maxY, maxZ }
 export function box(minX, minY, minZ, maxX, maxY, maxZ) {
   return { minX, minY, minZ, maxX, maxY, maxZ };

@@ -1,6 +1,8 @@
 // Source-engine style movement: ground friction + acceleration (counter-strafing
 // works), air-acceleration with the 30u/s wish cap (air-strafing works), 18u step
-// climbing, crouching, jump buffering. All constants are CS values in Source units.
+// climbing, crouching, jump buffering. Those constants are CS values in Source units.
+// On top of that: sliding (crouch while running), pulling yourself up onto ledges, and a
+// moment's grace for jumping just after running off an edge.
 import * as THREE from 'three';
 import { clamp } from './utils.js';
 
@@ -10,6 +12,11 @@ const AIR_ACCEL = 12, AIR_CAP = 30;
 const STEP = 18, HW = 16, EPS = 0.03;
 const H_STAND = 72, H_DUCK = 54, EYE_STAND = 64, EYE_DUCK = 46;
 const DUCK_MOD = 0.34, WALK_MOD = 0.52;
+const SLIDE_FROM = 165, SLIDE_END = 125, SLIDE_BOOST = 95, SLIDE_MAX = 350; // speeds
+const SLIDE_TIME = 0.8, SLIDE_FRICTION = 0.85, SLIDE_REST = 0.6, SLIDE_STEER = 2.2;
+const COYOTE = 0.1;
+const MANTLE_REACH = 62;   // highest ledge above the feet that hands can grab
+const MANTLE_TOP = 120;    // but not the walls and roofs: crates, containers and platforms only
 
 export class PlayerController {
   constructor(game) {
@@ -29,7 +36,15 @@ export class PlayerController {
     this.stepDist = 0;
     this.jumpBuffer = 0;
     this.dead = false;
+    this.slideT = 0;      // time left of the current slide
+    this.slideRest = 0;
+    this.duckHeld = false;
+    this.airT = 0;        // time since the ground was last touched
+    this.landKick = 0;    // 0..1, how hard the last landing was; fades out
+    this.mantle = null;   // { t, dur, from, to } while climbing onto a ledge
   }
+
+  get sliding() { return this.slideT > 0; }
 
   look(dx, dy, sens) {
     this.yaw -= dx * sens;
@@ -59,6 +74,42 @@ export class PlayerController {
     this.vel.set(0, 0, 0);
     this.dead = false;
     this.punchPitch = this.punchYaw = 0;
+    this.slideT = this.slideRest = 0;
+    this.mantle = null;
+  }
+
+  // A ledge within reach straight ahead (in the direction dx, dz) with room to crouch on it.
+  _findLedge(dx, dz) {
+    const p = this.pos, x = p.x + dx * 20, z = p.z + dz * 20;
+    let top = -Infinity;
+    for (const b of this.game.world.colliders) {
+      if (x - HW < b.maxX && x + HW > b.minX && z - HW < b.maxZ && z + HW > b.minZ &&
+          b.maxY > p.y + STEP && b.minY < p.y + H_STAND) top = Math.max(top, b.maxY);
+    }
+    if (top === -Infinity || top - p.y > MANTLE_REACH || top > MANTLE_TOP) return null;
+    const to = new THREE.Vector3(p.x + dx * 30, top + EPS, p.z + dz * 30);
+    if (this._overlap(to.x, to.y, to.z, H_DUCK) || this._overlap(p.x, to.y, p.z, H_DUCK)) return null;
+    return to;
+  }
+
+  _climb(dt) {
+    const m = this.mantle, p = this.pos;
+    m.t += dt;
+    const k = Math.min(1, m.t / m.dur), ease = (t) => t * t * (3 - 2 * t);
+    const up = ease(Math.min(1, k / 0.7)), over = ease(clamp((k - 0.4) / 0.6, 0, 1));
+    p.set(m.from.x + (m.to.x - m.from.x) * over, m.from.y + (m.to.y - m.from.y) * up, m.from.z + (m.to.z - m.from.z) * over);
+    if (k < 1) return;
+    this.vel.set((m.to.x - m.from.x) * 4.5, 0, (m.to.z - m.from.z) * 4.5); // keep going
+    this.onGround = true;
+    this.mantle = null;
+  }
+
+  _startSlide(speed) {
+    const v = this.vel, k = Math.max(speed, Math.min(SLIDE_MAX, speed + SLIDE_BOOST)) / speed;
+    v.x *= k; v.z *= k;
+    this.slideT = SLIDE_TIME;
+    this.game.audio.play('slide');
+    this.game.effects.dust(this.pos, 7);
   }
 
   _overlap(x = this.pos.x, y = this.pos.y, z = this.pos.z, h = this.height) {
@@ -140,7 +191,28 @@ export class PlayerController {
     const wl = Math.hypot(wx, wz);
     if (wl > 0) { wx /= wl; wz /= wl; }
 
-    this.ducked = !this.dead && (input.keys.has('ControlLeft') || input.keys.has('KeyC'));
+    const duckKey = !this.dead && (input.keys.has('ControlLeft') || input.keys.has('KeyC'));
+    if (this.mantle) {
+      this._climb(dt);
+      this._settle(dt, true, false);
+      this.duckHeld = duckKey;
+      return;
+    }
+
+    // slide: crouch pressed at a run, or held while landing at a run
+    this.slideRest -= dt;
+    const runSpeed = Math.hypot(v.x, v.z);
+    if (this.sliding) {
+      this.slideT -= dt;
+      if (!duckKey || !this.onGround || runSpeed < SLIDE_END) this.slideT = 0;
+      if (this.slideT <= 0) { this.slideT = 0; this.slideRest = SLIDE_REST; }
+    } else if (duckKey && this.onGround && runSpeed > SLIDE_FROM && this.slideRest <= 0 && (!this.duckHeld || this.justLanded)) {
+      this._startSlide(runSpeed);
+    }
+    this.justLanded = false;
+    this.duckHeld = duckKey;
+
+    this.ducked = duckKey;
     const walking = !this.dead && input.keys.has('ShiftLeft') && !this.ducked;
     let wishspeed = maxSpeed * (this.ducked ? DUCK_MOD : 1) * (walking ? WALK_MOD : 1);
 
@@ -149,25 +221,22 @@ export class PlayerController {
       const speed = Math.hypot(v.x, v.z);
       if (speed < 0.5) { v.x = 0; v.z = 0; }
       else {
-        const drop = Math.max(speed, STOPSPEED) * FRICTION * dt;
+        const drop = Math.max(speed, STOPSPEED) * (this.sliding ? SLIDE_FRICTION : FRICTION) * dt;
         const ns = Math.max(speed - drop, 0) / speed;
         v.x *= ns; v.z *= ns;
       }
-      // accelerate
-      if (wl > 0) {
+      if (this.sliding) { // no pushing off, but the slide can be steered
+        const speed = Math.hypot(v.x, v.z), turn = wl > 0 ? SLIDE_STEER * dt * speed : 0;
+        v.x += wx * turn; v.z += wz * turn;
+        const k = speed / (Math.hypot(v.x, v.z) || 1);
+        v.x *= k; v.z *= k;
+      } else if (wl > 0) { // accelerate
         const cur = v.x * wx + v.z * wz;
         const add = wishspeed - cur;
         if (add > 0) {
           const acc = Math.min(ACCEL * wishspeed * dt, add);
           v.x += acc * wx; v.z += acc * wz;
         }
-      }
-      // jump
-      if (this.jumpBuffer > 0 && !this.dead) {
-        v.y = JUMP_VEL;
-        this.onGround = false;
-        this.jumpBuffer = 0;
-        this.game.audio.play('step');
       }
     } else if (wl > 0) {
       // air strafe
@@ -177,6 +246,28 @@ export class PlayerController {
       if (add > 0) {
         const acc = Math.min(AIR_ACCEL * wishspeed * dt, add);
         v.x += acc * wx; v.z += acc * wz;
+      }
+    }
+
+    // jump, also a moment after stepping off an edge
+    if (this.jumpBuffer > 0 && !this.dead && (this.onGround || this.airT < COYOTE)) {
+      v.y = JUMP_VEL;
+      this.onGround = false;
+      this.jumpBuffer = 0;
+      this.airT = COYOTE; // one jump only
+      this.game.audio.play('step');
+    }
+
+    // in the air and pushing towards a ledge: climb it
+    if (!this.onGround && fz > 0 && v.y < 150 && !this.dead && !this.game.downed) {
+      const to = this._findLedge(wx, wz);
+      if (to) {
+        this.mantle = { t: 0, dur: 0.17 + 0.16 * (to.y - this.pos.y) / MANTLE_REACH, from: this.pos.clone(), to };
+        this.slideT = 0;
+        this.game.audio.play('mantle');
+        this._climb(dt);
+        this._settle(dt, true, false);
+        return;
       }
     }
 
@@ -192,6 +283,9 @@ export class PlayerController {
       if (v.y <= 0) {
         if (!wasGround) {
           this.game.audio.play('land');
+          this.justLanded = true;
+          this.landKick = clamp(-vyBefore / 450, 0, 1);
+          if (vyBefore < -280) this.game.effects.dust(this.pos, 5);
           if (vyBefore < -560 && !this.dead) {
             this.game.damagePlayer(Math.round((-vyBefore - 560) * 0.16), this.pos, null, 'fall');
           }
@@ -208,7 +302,14 @@ export class PlayerController {
       this.onGround = false;
     }
 
-    // crouch height
+    this.airT = this.onGround ? 0 : this.airT + dt;
+    this._settle(dt, false, walking);
+  }
+
+  // Crouch height, bobbing, footsteps and view recovery at the end of every update.
+  _settle(dt, climbing, walking) {
+    const v = this.vel;
+    if (climbing) this.ducked = true;
     const targetH = this.ducked ? H_DUCK : H_STAND;
     if (targetH > this.height && this._overlap(this.pos.x, this.pos.y, this.pos.z, targetH)) {
       this.ducked = true; // no headroom
@@ -217,14 +318,15 @@ export class PlayerController {
     }
     const targetEye = this.ducked ? EYE_DUCK : EYE_STAND;
     const de = targetEye - this.eyeH;
-    this.eyeH += clamp(de, -160 * dt, 160 * dt);
+    this.eyeH += clamp(de, -190 * dt, 190 * dt);
+    this.landKick *= Math.exp(-dt * 9);
 
     // derived
-    this.speedXZ = Math.hypot(v.x, v.z);
-    if (this.onGround && this.speedXZ > 30) this.bobCycle += this.speedXZ * dt * 0.055;
+    this.speedXZ = climbing ? 0 : Math.hypot(v.x, v.z);
+    if (this.onGround && !this.sliding && this.speedXZ > 30) this.bobCycle += this.speedXZ * dt * 0.055;
 
     // footsteps
-    if (this.onGround && !walking && this.speedXZ > 120) {
+    if (this.onGround && !walking && !this.sliding && this.speedXZ > 120) {
       this.stepDist += this.speedXZ * dt;
       if (this.stepDist > 95) {
         this.stepDist = 0;

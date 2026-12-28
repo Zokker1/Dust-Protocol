@@ -1,8 +1,10 @@
 // Weapon definitions (CS-flavored numbers: damage, RPM, move speed, range falloff,
-// deterministic spray patterns) + first-person viewmodels built from primitives,
-// and the Arsenal state machine (draw / fire / reload / zoom / inspect).
+// deterministic spray patterns), placement of the first-person viewmodels (shapes are in
+// gunModels.js), and the Arsenal state machine (draw / fire / reload / zoom / inspect).
 import * as THREE from 'three';
 import { clamp, lerp, mulberry32 } from './utils.js';
+import { WEAPON_STATS } from './weaponStats.js';
+import { buildViewGun } from './gunModels.js';
 
 // Deterministic spray pattern: climbs vertically for `climbShots`, then snakes
 // left/right — same shape every spray, like CS. Values are radians (cumulative).
@@ -26,213 +28,119 @@ function genPattern(seed, shots, climb, sway, climbShots) {
   return pts;
 }
 
-const GUNMETAL = 0x2e3136, DARK = 0x202327, WOOD = 0x7a4f28, GLOVE = 0x8a6f4d;
+// vm = first-person view: where the gun is held, its muzzle, and for guns with plain sights
+// aim = [height of the sight line, distance] and the zoom when aiming down them.
+const AIM_TIME = 0.14;
 
 export const WEAPONS = {
   knife: {
-    id: 'knife', name: 'Knife', slot: 3, melee: true, dmg: 40, heavyDmg: 65, rpm: 150,
-    speed: 250, drawT: 0.3, price: 0,
+    id: 'knife', ...WEAPON_STATS.knife, name: 'Knife', slot: 3,
+    speed: 250, price: 0,
     vm: {
       pos: [7.6, -6.8, -13], rot: [0, -0.45, 0.12],
-      parts: [
-        { s: [0.5, 2.4, 9.5], p: [0, 0.7, -6.5], c: 0xb9c2c9, metal: 0.9, rough: 0.25 },
-        { s: [1.5, 0.6, 0.9], p: [0, 0.2, -1.7], c: DARK },
-        { s: [1.3, 2.7, 5], p: [0, -0.2, 1.4], c: 0x2e2a26, rough: 0.8 },
-      ],
       muzzle: [0, 0.7, -11],
     },
   },
   usp: {
-    id: 'usp', name: 'USP-S', slot: 2, dmg: 35, rpm: 352, mag: 12, reserve: 24,
-    reloadT: 2.2, speed: 240, rangeMod: 0.82, drawT: 0.4, price: 200, kick: 0.013,
-    inacc: 0.0026, moveInaccMul: 6, sprayInacc: 0.006, armorPen: 0.5, suppressed: true,
+    id: 'usp', ...WEAPON_STATS.usp, name: 'USP-S', slot: 2, mag: 12, reserve: 24,
+    reloadT: 2.2, speed: 240, price: 200, kick: 0.013,
+    inacc: 0.0026, moveInaccMul: 6, sprayInacc: 0.006, suppressed: true,
     pattern: genPattern(11, 12, 0.05, 0.02, 6),
     vm: {
       pos: [6.6, -6.2, -12], rot: [0, 0, 0],
-      parts: [
-        { s: [1.8, 2.2, 9], p: [0, 1, -0.5], c: GUNMETAL, metal: 0.7, rough: 0.4 },
-        { s: [1.5, 1.5, 6.5], p: [0, 1, -8.2], c: DARK, metal: 0.6, rough: 0.5 },
-        { s: [1.7, 1.5, 7], p: [0, -0.5, 0.6], c: 0x35393f },
-        { s: [1.7, 3.9, 2.4], p: [0, -2.6, 2.9], r: [0.28, 0, 0], c: 0x2b2e33, rough: 0.75 },
-      ],
-      muzzle: [0, 1, -11.8], magPart: 3,
+      muzzle: [0, 1, -11.8], aim: [2.3, -10.5], zoom: 0.84,
     },
   },
   deagle: {
-    id: 'deagle', name: 'Desert Eagle', slot: 2, dmg: 53, rpm: 267, mag: 7, reserve: 35,
-    reloadT: 2.2, speed: 230, rangeMod: 0.86, drawT: 0.4, price: 700, kick: 0.03,
-    inacc: 0.004, moveInaccMul: 9, sprayInacc: 0.022, armorPen: 0.93,
+    id: 'deagle', ...WEAPON_STATS.deagle, name: 'Desert Eagle', slot: 2, mag: 7, reserve: 35,
+    reloadT: 2.2, speed: 230, price: 700, kick: 0.03,
+    inacc: 0.004, moveInaccMul: 9, sprayInacc: 0.022,
     pattern: genPattern(21, 7, 0.07, 0.025, 5),
     vm: {
       pos: [6.6, -6.2, -12], rot: [0, 0, 0],
-      parts: [
-        { s: [2.1, 2.7, 10.5], p: [0, 1, -1], c: 0x53585f, metal: 0.85, rough: 0.3 },
-        { s: [1.8, 1.7, 8.5], p: [0, -0.6, 0], c: 0x42464c, metal: 0.7, rough: 0.4 },
-        { s: [1.8, 4, 2.6], p: [0, -2.9, 3.1], r: [0.25, 0, 0], c: 0x2b2723, rough: 0.8 },
-      ],
-      muzzle: [0, 1.2, -6.5], magPart: 2,
+      muzzle: [0, 1.25, -6.6], aim: [2.9, -11], zoom: 0.82,
     },
   },
   ak: {
-    id: 'ak', name: 'AK-47', slot: 1, dmg: 36, rpm: 600, mag: 30, reserve: 90, auto: true,
-    reloadT: 2.43, speed: 215, rangeMod: 0.98, drawT: 0.45, price: 2700, kick: 0.009,
-    inacc: 0.0019, moveInaccMul: 7, sprayInacc: 0.0035, armorPen: 0.775,
+    id: 'ak', ...WEAPON_STATS.ak, name: 'AK-47', slot: 1, mag: 30, reserve: 90, auto: true,
+    reloadT: 2.43, speed: 215, price: 2700, kick: 0.009,
+    inacc: 0.0019, moveInaccMul: 7, sprayInacc: 0.0035,
     pattern: genPattern(47, 30, 0.115, 0.042, 9),
     vm: {
       pos: [7.2, -6.7, -14], rot: [0, 0, 0],
-      parts: [
-        { s: [2.6, 3.5, 14.5], p: [0, 0, 0], c: GUNMETAL, metal: 0.7, rough: 0.4 },
-        { s: [2.4, 2.7, 8], p: [0, -0.1, -10.5], c: WOOD, rough: 0.85 },
-        { s: [1.1, 1.1, 8], p: [0, 0.5, -17.5], c: DARK, metal: 0.8, rough: 0.35 },
-        { s: [2, 6.5, 3.2], p: [0, -4.1, -2.6], r: [0.45, 0, 0], c: 0x2c2f33, metal: 0.5, rough: 0.5 },
-        { s: [2.2, 3.3, 6.5], p: [0, -0.5, 8.6], c: WOOD, rough: 0.85 },
-        { s: [1.8, 3.2, 2], p: [0, -3, 2.9], c: 0x26282c, rough: 0.8 },
-        { s: [0.6, 1, 1.6], p: [0, 2.2, 1.5], c: DARK },
-        { s: [0.5, 1.6, 0.5], p: [0, 1.7, -20.5], c: DARK },
-      ],
-      muzzle: [0, 0.5, -22], magPart: 3,
+      muzzle: [0, 0.5, -22], aim: [2.62, -10.5], zoom: 0.72,
     },
   },
   m4: {
-    id: 'm4', name: 'M4A4', slot: 1, dmg: 33, rpm: 666, mag: 30, reserve: 90, auto: true,
-    reloadT: 3.1, speed: 225, rangeMod: 0.97, drawT: 0.45, price: 3100, kick: 0.0075,
-    inacc: 0.0016, moveInaccMul: 6.5, sprayInacc: 0.003, armorPen: 0.7,
+    id: 'm4', ...WEAPON_STATS.m4, name: 'M4A4', slot: 1, mag: 30, reserve: 90, auto: true,
+    reloadT: 3.1, speed: 225, price: 3100, kick: 0.0075,
+    inacc: 0.0016, moveInaccMul: 6.5, sprayInacc: 0.003,
     pattern: genPattern(83, 30, 0.095, 0.034, 9),
     vm: {
       pos: [7.2, -6.7, -14], rot: [0, 0, 0],
-      parts: [
-        { s: [2.6, 3.3, 13], p: [0, 0, 0.5], c: 0x2a2d31, metal: 0.7, rough: 0.4 },
-        { s: [2.3, 2.5, 9.5], p: [0, 0, -10.5], c: 0x35393e, rough: 0.6 },
-        { s: [1, 1, 6.5], p: [0, 0.4, -18.5], c: DARK, metal: 0.8 },
-        { s: [1.9, 5.5, 2.6], p: [0, -3.7, -1.6], r: [0.18, 0, 0], c: 0x303338, metal: 0.5 },
-        { s: [2.2, 3, 6], p: [0, -0.2, 8.5], c: 0x26282c, rough: 0.8 },
-        { s: [1.8, 3.2, 2], p: [0, -3, 3], c: 0x26282c, rough: 0.8 },
-        { s: [1, 0.9, 11], p: [0, 2.1, -3], c: DARK },
-        { s: [0.5, 1.5, 0.5], p: [0, 1.8, -21], c: DARK },
-      ],
-      muzzle: [0, 0.4, -21.8], magPart: 3,
+      muzzle: [0, 0.4, -21.8], aim: [3.1, -9.5], zoom: 0.7,
     },
   },
   nova: {
-    id: 'nova', name: 'Nova', slot: 1, dmg: 22, pellets: 9, pelletSpread: 0.038, rpm: 68,
-    mag: 8, reserve: 32, reloadT: 3.4, speed: 220, rangeMod: 0.52, drawT: 0.5, price: 1200,
-    kick: 0.048, inacc: 0.009, moveInaccMul: 8, sprayInacc: 0, armorPen: 0.5, pumpT: 0.38,
+    id: 'nova', ...WEAPON_STATS.nova, name: 'Nova', slot: 1, pelletSpread: 0.038,
+    mag: 8, reserve: 32, reloadT: 3.4, speed: 220, price: 1200,
+    kick: 0.048, inacc: 0.009, moveInaccMul: 8, sprayInacc: 0, pumpT: 0.38,
     pattern: genPattern(31, 1, 0, 0, 1),
     vm: {
       pos: [7.4, -6.8, -13], rot: [0, 0, 0],
-      parts: [
-        { s: [2.4, 3.2, 18], p: [0, 0.2, -2], c: 0x3a3f44, metal: 0.65, rough: 0.45 },
-        { s: [2.2, 2.8, 10], p: [0, 0, -14], c: GUNMETAL, metal: 0.75, rough: 0.35 },
-        { s: [2.5, 3.8, 7.5], p: [0, -0.5, 9], c: WOOD, rough: 0.88 },
-        { s: [1.6, 2.2, 3.5], p: [0, -2.8, 3.2], r: [0.35, 0, 0], c: 0x2a2520, rough: 0.85 },
-        { s: [1.4, 1.4, 5], p: [0, 0.5, -20], c: DARK, metal: 0.8, rough: 0.3 },
-        { s: [0.9, 1.8, 4], p: [0, -1.2, -6], c: 0x26282c, rough: 0.7 },
-        { s: [0.7, 0.7, 2.2], p: [1.8, 0.4, 1.8], r: [0, 0, -0.4], c: DARK, name: 'pump' },
-      ],
-      muzzle: [0, 0.5, -22.5], magPart: 5,
+      muzzle: [0, 0.5, -22.5], aim: [1.72, -10.5], zoom: 0.84,
     },
   },
   awp: {
-    id: 'awp', name: 'AWP', slot: 1, dmg: 115, rpm: 41, mag: 10, reserve: 30,
-    reloadT: 3.7, speed: 200, scopedSpeed: 100, rangeMod: 0.99, drawT: 1.0, price: 4750,
+    id: 'awp', ...WEAPON_STATS.awp, name: 'AWP', slot: 1, mag: 10, reserve: 30,
+    reloadT: 3.7, speed: 200, scopedSpeed: 100, price: 4750,
     kick: 0.07, inacc: 0.0006, noscopeInacc: 0.09, moveInaccMul: 30, sprayInacc: 0,
-    armorPen: 0.975, zoom: true, boltT: 1.2,
+    zoom: true, boltT: 1.2,
     pattern: genPattern(5, 10, 0, 0, 1),
     vm: {
       pos: [7.4, -6.9, -15], rot: [0, 0, 0],
-      parts: [
-        { s: [2.8, 3.5, 17], p: [0, 0, 0], c: 0x4a5440, rough: 0.7 },
-        { s: [1.2, 1.2, 13], p: [0, 0.7, -21], c: DARK, metal: 0.8, rough: 0.35 },
-        { s: [2.6, 4.2, 7], p: [0, -0.7, 10], c: 0x44503c, rough: 0.75 },
-        { s: [1.7, 1.7, 9.5], p: [0, 3.2, -2], c: 0x1c1e20, metal: 0.6, rough: 0.4 },
-        { s: [2.1, 2.1, 1.2], p: [0, 3.2, -6.2], c: DARK },
-        { s: [2.1, 2.1, 1.2], p: [0, 3.2, 2.2], c: DARK },
-        { s: [2, 3.2, 3.4], p: [0, -3.1, -0.5], c: 0x3a4434 },
-        { s: [0.7, 0.7, 2.8], p: [1.9, 0.9, 2.5], r: [0, 0, -0.5], c: DARK, name: 'bolt' },
-      ],
-      muzzle: [0, 0.7, -27.8], magPart: 6,
+      muzzle: [0, 0.7, -27.8],
     },
   },
   mp9: {
-    id: 'mp9', name: 'MP9', slot: 1, dmg: 26, rpm: 857, mag: 30, reserve: 120, auto: true,
-    reloadT: 2.1, speed: 245, rangeMod: 0.74, drawT: 0.4, price: 1250, kick: 0.006,
-    inacc: 0.0024, moveInaccMul: 4.5, sprayInacc: 0.004, armorPen: 0.6,
+    id: 'mp9', ...WEAPON_STATS.mp9, name: 'MP9', slot: 1, mag: 30, reserve: 120, auto: true,
+    reloadT: 2.1, speed: 245, price: 1250, kick: 0.006,
+    inacc: 0.0024, moveInaccMul: 4.5, sprayInacc: 0.004,
     pattern: genPattern(61, 30, 0.07, 0.05, 7),
     vm: {
       pos: [6.8, -6.4, -12.5], rot: [0, 0, 0],
-      parts: [
-        { s: [2.2, 2.8, 11], p: [0, 0.4, -0.5], c: 0x2c2f33, metal: 0.6, rough: 0.4 },
-        { s: [1.1, 1.1, 5], p: [0, 0.6, -8], c: DARK, metal: 0.7 },
-        { s: [1.9, 4.6, 2.2], p: [0, -3, -1.2], r: [0.1, 0, 0], c: 0x26282c, metal: 0.4 },
-        { s: [1.8, 3, 2], p: [0, -2.6, 3], c: 0x222428, rough: 0.8 },
-        { s: [0.7, 2.4, 5], p: [0, 2.2, -1], c: DARK },
-      ],
-      muzzle: [0, 0.6, -7], magPart: 2,
+      muzzle: [0, 0.6, -10.5], aim: [2.72, -10], zoom: 0.8,
     },
   },
   m249: {
-    id: 'm249', name: 'M249', slot: 1, dmg: 32, rpm: 750, mag: 100, reserve: 200, auto: true,
-    reloadT: 5.0, speed: 195, rangeMod: 0.97, drawT: 0.65, price: 5200, kick: 0.0085,
-    inacc: 0.0022, moveInaccMul: 9, sprayInacc: 0.0035, armorPen: 0.8,
+    id: 'm249', ...WEAPON_STATS.m249, name: 'M249', slot: 1, mag: 100, reserve: 200, auto: true,
+    reloadT: 5.0, speed: 195, price: 5200, kick: 0.0085,
+    inacc: 0.0022, moveInaccMul: 9, sprayInacc: 0.0035,
     pattern: genPattern(97, 45, 0.12, 0.045, 10),
     vm: {
       pos: [7.4, -6.9, -15], rot: [0, 0, 0],
-      parts: [
-        { s: [3, 3.6, 17], p: [0, 0, 0], c: 0x2a2d31, metal: 0.7, rough: 0.4 },
-        { s: [1.3, 1.3, 11], p: [0, 0.6, -20], c: DARK, metal: 0.8, rough: 0.3 },
-        { s: [4.4, 4.8, 5.5], p: [0, -2.4, 2], c: 0x222428, rough: 0.85 },
-        { s: [2, 6, 2.6], p: [0, -4, -1.6], r: [0.2, 0, 0], c: 0x303338, metal: 0.5 },
-        { s: [2.2, 3, 6], p: [0, -0.3, 9], c: 0x26282c, rough: 0.8 },
-        { s: [1, 1.4, 9], p: [0, 2.4, -3], c: DARK },
-        { s: [3, 0.8, 7], p: [0, -2, -6], c: 0x1c1e22 },
-      ],
-      muzzle: [0, 0.5, -25], magPart: 2,
+      muzzle: [0, 0.5, -25], aim: [3.25, -11], zoom: 0.74,
     },
   },
 };
 
-export const BUY_ITEMS = [
-  { cat: 'PISTOLS', items: ['usp', 'deagle'] },
-  { cat: 'RIFLES', items: ['ak', 'm4'] },
-  { cat: 'SHOTGUNS', items: ['nova'] },
-  { cat: 'SNIPER', items: ['awp'] },
-  { cat: 'GEAR', items: ['armor'] },
-];
-
-function buildViewmodel(def) {
-  const g = new THREE.Group();
-  const vm = def.vm;
-  g.position.fromArray(vm.pos);
-  if (vm.rot) g.rotation.fromArray(vm.rot);
-  const parts = [];
-  for (const p of vm.parts) {
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(...p.s),
-      new THREE.MeshStandardMaterial({ color: p.c, roughness: p.rough ?? 0.5, metalness: p.metal ?? 0.1 })
-    );
-    mesh.position.fromArray(p.p);
-    if (p.r) mesh.rotation.fromArray(p.r);
-    g.add(mesh);
-    parts.push(mesh);
-  }
-  // gloved forearm
-  const arm = new THREE.Mesh(
-    new THREE.BoxGeometry(2.6, 2.6, 13),
-    new THREE.MeshStandardMaterial({ color: GLOVE, roughness: 0.9 })
-  );
-  arm.position.set(1.4, -5, 4.5);
-  arm.rotation.set(0.5, -0.12, 0.1);
-  g.add(arm);
-
-  const muzzle = new THREE.Object3D();
-  muzzle.position.fromArray(vm.muzzle);
-  g.add(muzzle);
-  const shellPort = new THREE.Object3D();
-  shellPort.position.set(1.4, 0.6, -1);
-  g.add(shellPort);
-
-  return { group: g, parts, muzzle, shellPort, mag: vm.magPart != null ? parts[vm.magPart] : null, basePos: vm.pos.slice(), baseRot: vm.rot ? vm.rot.slice() : [0, 0, 0] };
+function buildViewmodel(def, tex) {
+  const vm = def.vm, m = buildViewGun(def.id, tex);
+  m.group.position.fromArray(vm.pos);
+  m.group.rotation.fromArray(vm.rot);
+  m.muzzle = new THREE.Object3D();
+  m.muzzle.position.fromArray(vm.muzzle);
+  m.shellPort = new THREE.Object3D();
+  m.shellPort.position.set(1.4, 0.6, -1);
+  m.group.add(m.muzzle, m.shellPort);
+  m.basePos = vm.pos.slice();
+  m.baseRot = vm.rot.slice();
+  return m;
 }
+
+// The viewmodel is drawn in a pass of its own, on top of the world, so that the gun never
+// disappears into a wall the player is standing against (see Game.render).
+export const VIEW_LAYER = 1;
 
 export class Arsenal {
   constructor(game) {
@@ -241,9 +149,13 @@ export class Arsenal {
     game.camera.add(this.root);
     this.models = {};
     for (const id in WEAPONS) {
-      const m = buildViewmodel(WEAPONS[id]);
+      const m = buildViewmodel(WEAPONS[id], game.world.textures);
       m.group.visible = false;
-      m.group.traverse(o => { o.frustumCulled = false; });
+      m.group.traverse(o => {
+        o.frustumCulled = false;
+        o.receiveShadow = true;
+        o.layers.set(VIEW_LAYER);
+      });
       this.root.add(m.group);
       this.models[id] = m;
     }
@@ -255,7 +167,9 @@ export class Arsenal {
     this.cooldown = 0;
     this.recoilIndex = 0;
     this.sinceShot = 99;
-    this.zoom = 0;
+    this.zoom = 0;     // scope step (AWP)
+    this.aim = 0;      // 0 = from the hip, 1 = down the sights
+    this.lowered = 0;  // 1 = gun out of the way while climbing
     this.kickZ = 0; this.kickV = 0; this.kickRot = 0; this.kickRotV = 0;
     this.swayX = 0; this.swayY = 0;
     this.inspectT = -1;
@@ -311,6 +225,7 @@ export class Arsenal {
       this.models[this.currentId].group.visible = false;
     }
     this.currentId = id;
+    this.aim = 0;
     this.setZoom(0);
     this.model.group.visible = true;
     this.state = instant ? 'idle' : 'draw';
@@ -377,26 +292,28 @@ export class Arsenal {
     let ina = def.inacc;
     if (def.zoom && this.zoom === 0) ina = def.noscopeInacc;
     if (!player.onGround) ina = ina * 5 + 0.02;
+    else if (player.sliding) ina *= 2.5;
     else {
       const sr = player.speedXZ / def.speed;
       if (sr > 0.34) ina *= 1 + (sr - 0.34) * def.moveInaccMul;
       if (player.ducked) ina *= 0.8;
     }
     ina += Math.floor(this.recoilIndex) * (def.sprayInacc ?? 0) * 0.12;
-    return ina;
+    return ina * (1 - 0.45 * this.aim);
   }
 
   tryMelee(heavy) {
-    if (this.cooldown > 0 || this.state !== 'idle') return;
+    if (this.cooldown > 0 || this.state !== 'idle' || this.game.player.mantle) return;
     const def = this.def;
     this.cooldown = heavy ? 1.0 : 60 / def.rpm * 1.6;
     this.game.audio.play('knife_swing');
     this.kickV -= 26; this.kickRotV += heavy ? 9 : 5;
-    this.game.meleeAttack(heavy ? def.heavyDmg : def.dmg);
+    this.game.meleeAttack(heavy);
   }
 
   tryFire() {
     const def = this.def, player = this.game.player;
+    if (player.mantle) return; // hands full
     if (this.state === 'draw' && this.stateT > def.drawT * 0.7) this.state = 'idle';
     if (def.melee) { this.tryMelee(false); return; }
     if (this.cooldown > 0 || this.state === 'reload' || this.state === 'draw' || this.state === 'bolt') return;
@@ -425,6 +342,11 @@ export class Arsenal {
     const muzzlePos = new THREE.Vector3();
     this.model.muzzle.getWorldPosition(muzzlePos);
     const origin = player.eyePos();
+    // Up against a wall the barrel sticks into it: keep the flash and tracer on this side.
+    const reach = muzzlePos.clone().sub(origin), len = reach.length();
+    reach.divideScalar(len);
+    const wall = this.game.world.raycast(origin.x, origin.y, origin.z, reach.x, reach.y, reach.z, len + 2);
+    if (wall) muzzlePos.copy(origin).addScaledVector(reach, Math.max(1, wall.t - 2));
     if (this.game.online) this.game.net.sendFire(def, origin, dir, muzzlePos);
 
     const pellets = def.pellets || 1;
@@ -442,10 +364,11 @@ export class Arsenal {
 
     // recoil
     this.recoilIndex = Math.min(this.recoilIndex + 1, def.pattern.length - 1);
-    player.addPunch(def.kick + (py - prev[1]) * 0.45, -(px - prev[0]) * 0.45);
+    const steady = 1 - 0.3 * this.aim;
+    player.addPunch((def.kick + (py - prev[1]) * 0.45) * steady, -(px - prev[0]) * 0.45 * steady);
     this.kickV -= def.zoom ? 60 : 34;
     this.kickRotV += def.zoom ? 14 : 7;
-    if (!def.suppressed) this.game.effects.muzzleFlash(muzzlePos, def.zoom ? 1.5 : def.pellets ? 1.35 : 1);
+    if (!def.suppressed) this.game.effects.muzzleFlash(muzzlePos, def.zoom ? 1.5 : def.pellets ? 1.35 : 1, VIEW_LAYER);
     const sp = new THREE.Vector3();
     this.model.shellPort.getWorldPosition(sp);
     this.game.effects.shell(sp, player.rightDir());
@@ -471,7 +394,7 @@ export class Arsenal {
   }
 
   update(dt, input) {
-    const def = this.def;
+    const def = this.def, player = this.game.player;
     if (!def) return;
     this.cooldown -= dt;
     this.sinceShot += dt;
@@ -511,6 +434,12 @@ export class Arsenal {
     }
     if (input.altClicked) { this.altFire(); input.altClicked = false; }
 
+    // aiming down the sights
+    const want = def.vm.aim && input.altHeld && this.state !== 'reload' && this.state !== 'draw' && !player.mantle && !this.game.downed;
+    const before = this.aim;
+    this.aim = clamp(this.aim + (want ? dt : -dt) / AIM_TIME, 0, 1);
+    if (def.vm.aim && this.aim !== before) this.game.setZoom(lerp(1, def.vm.zoom, this.aim), false);
+
     this.animate(dt, input);
   }
 
@@ -530,20 +459,27 @@ export class Arsenal {
     this.swayY = lerp(this.swayY, clamp(input.lookDY * 0.012, -1, 1), Math.min(1, dt * 12));
 
     // movement bob
-    const bobAmp = Math.min(1, player.speedXZ / 220) * (player.onGround ? 1 : 0.15);
+    const a = this.aim * this.aim * (3 - 2 * this.aim), hip = 1 - a;
+    this.lowered = lerp(this.lowered, player.mantle ? 1 : 0, Math.min(1, dt * 14));
+    const slide = player.sliding ? Math.min(1, (0.8 - player.slideT) * 8, player.slideT * 6) * hip : 0;
+    const bobAmp = Math.min(1, player.speedXZ / 220) * (player.onGround && !player.sliding ? 1 : 0.15) * (1 - 0.85 * a);
     const c = player.bobCycle;
     const bobX = Math.sin(c) * 0.5 * bobAmp;
     const bobY = -Math.abs(Math.cos(c)) * 0.55 * bobAmp;
 
     const g = m.group;
+    const [sight, near] = this.def.vm.aim ?? [0, 0];
     g.position.set(
-      m.basePos[0] + bobX + this.swayX,
-      m.basePos[1] + bobY + this.swayY - (player.ducked ? 0.4 : 0),
-      m.basePos[2] - this.kickZ
+      m.basePos[0] * hip + bobX + this.swayX * (1 - 0.8 * a) - slide * 1.6,
+      lerp(m.basePos[1], -sight, a) + bobY + this.swayY * (1 - 0.8 * a) - ((player.ducked ? 0.4 : 0) + player.landKick * 2.2) * hip - this.lowered * 8 - slide * 0.8,
+      lerp(m.basePos[2], near, a) - this.kickZ * (1 - 0.45 * a)
     );
-    g.rotation.set(m.baseRot[0] - this.kickRot * 0.012, m.baseRot[1], m.baseRot[2]);
+    g.rotation.set(m.baseRot[0] - this.kickRot * 0.012 * (1 - 0.7 * a) - this.lowered * 0.9, m.baseRot[1], m.baseRot[2] + slide * 0.5);
 
     const def = this.def;
+    let drop = 0;                                    // magazine out, 0..1
+    let pull = Math.max(0, 1 - this.sinceShot / 0.07); // slide or bolt back, 0..1
+    if (def.boltT || def.pumpT) pull = 0;            // worked by hand
     if (this.state === 'draw') {
       const k = 1 - Math.min(1, this.stateT / def.drawT);
       g.position.y -= k * 7;
@@ -552,17 +488,15 @@ export class Arsenal {
       const k = Math.sin(Math.PI * Math.min(1, this.stateT / def.reloadT));
       g.rotation.x -= k * 0.55;
       g.rotation.z += k * 0.35;
-      if (m.mag) {
-        const ph = this.stateT / def.reloadT;
-        const drop = ph < 0.45 ? Math.min(1, ph / 0.18) : Math.max(0, 1 - (ph - 0.45) / 0.18);
-        m.mag.position.y = m.mag.userData.baseY ?? (m.mag.userData.baseY = m.mag.position.y);
-        m.mag.position.y = m.mag.userData.baseY - drop * 5;
-      }
+      const ph = this.stateT / def.reloadT;
+      drop = ph < 0.45 ? Math.min(1, ph / 0.18) : Math.max(0, 1 - (ph - 0.45) / 0.18);
+      if (ph > 0.74) pull = Math.sin(Math.PI * Math.min(1, (ph - 0.74) / 0.16)); // rack it
     } else if (this.state === 'bolt') {
       const boltDur = def.boltT ?? def.pumpT ?? 0.5;
       const k = Math.sin(Math.PI * Math.min(1, this.stateT / boltDur));
       g.rotation.x -= k * 0.25;
       g.position.y -= k * 1.5;
+      pull = k;
     } else if (this.inspectT >= 0) {
       this.inspectT += dt;
       const k = Math.min(1, this.inspectT / 1.4);
@@ -570,6 +504,11 @@ export class Arsenal {
       g.rotation.z += Math.sin(k * Math.PI * 2) * 0.18;
       if (k >= 1) this.inspectT = -1;
     }
+
+    m.action.position.z = pull * (def.pumpT ? 4 : def.boltT ? 3.4 : 1.8);
+    m.mag.position.set(0, -drop * 7, drop * 1.2);
+    // The support hand works the pump, or fetches the magazine.
+    m.left.position.set(0, -drop * 6, m.leftOnAction ? m.action.position.z : drop * 6);
   }
 
   inspect() {
@@ -580,6 +519,6 @@ export class Arsenal {
     const def = this.def;
     if (!def) return 250;
     if (def.zoom && this.zoom > 0) return def.scopedSpeed;
-    return def.speed;
+    return def.speed * (1 - 0.35 * this.aim);
   }
 }

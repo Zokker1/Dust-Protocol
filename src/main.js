@@ -1,11 +1,11 @@
-// DUST PROTOCOL — CS2-style deathmatch vs bots.
+// DUST PROTOCOL — a comic-book FPS: solo and team battles vs bots, online deathmatch, zombie co-op.
 // Glues renderer, world, player movement, weapons, bots, HUD and match flow.
 import * as THREE from 'three';
-import { clamp, rayAABB } from './utils.js';
+import { clamp, lerp, rayAABB, escapeHtml } from './utils.js';
 import { AudioSys } from './audio.js';
 import { buildWorld } from './world.js';
-import { Effects } from './effects.js';
-import { WEAPONS, Arsenal } from './weapons.js';
+import { BLOOD, GOO, Effects } from './effects.js';
+import { WEAPONS, Arsenal, VIEW_LAYER } from './weapons.js';
 import { BotManager } from './bots.js';
 import { PlayerController } from './player.js';
 import { HUD } from './hud.js';
@@ -14,8 +14,15 @@ import { NetworkClient } from './network.js';
 import { ZombieManager } from './zombies.js';
 import { GrenadeManager } from './grenades.js';
 import { LootManager } from './loot.js';
+import { PickupManager, POWER_COLOR, POWER_MATERIALS } from './pickups.js';
+import { DAMAGE_MUL, DROPS, PICKUPS, SPEED_MUL } from './powerups.js';
 import { BUY_SPOTS, BUY_RADIUS, BUY_Y_TOLERANCE } from './buyspots.js';
 import { BARRICADES, BARRICADE_HP, BARRICADE_RADIUS } from './barricades.js';
+import { GRENADE_LOADOUT, MELEE_HEAD_MULT, PLAYER_PART_MULT, ZOMBIE_PART_MULT, bulletDamage } from './weaponStats.js';
+import { gunMaterials } from './gunModels.js';
+import { WARMUP_MATERIALS } from './characters.js';
+import { barricadeMesh, buyStation } from './props.js';
+import { InkRenderer } from './toon.js';
 
 const qs = new URLSearchParams(location.search);
 const TEST = qs.has('test');
@@ -32,44 +39,53 @@ function loadSettings() {
 }
 
 const MATCH_TIME = 600;
-const FRAG_LIMIT = 30;
+const FRAG_LIMIT = 30, TEAM_LIMIT = 50;
+// How long after a kill the next one still counts towards a double, triple...
+const COMBO_TIME = 4.5, COMBO_NAMES = ['DOUBLE KILL', 'TRIPLE KILL', 'QUAD KILL', 'UNSTOPPABLE'];
+const STREAK_NAMES = { 5: 'ON FIRE', 10: 'RAMPAGE', 15: 'LEGENDARY', 20: 'ONE-MAN ARMY' };
+const KILL_WORDS = ['POW!', 'BAM!', 'WHAM!'];
+// Keys the game uses. Ctrl is crouch, so Ctrl+<these> must not reach the browser.
+const GAME_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyB', 'KeyQ', 'KeyF', 'KeyG', 'KeyH', 'KeyE', 'KeyC',
+  'Space', 'Digit1', 'Digit2', 'Digit3',
+]);
 const MENU_MUSIC = './assets/audio/Hardwired_Combat.mp3';
 const ZOMBIE_MENU_MUSIC = './assets/audio/Weight_of_the_Stone.mp3';
-const DEFAULT_MENU_SUB = 'A CS2-style browser FPS \u00b7 de_dustette';
-const ZOMBIE_MENU_SUB = 'Zombie survival co-op \u00b7 escalating infected waves';
+const DEFAULT_MENU_SUB = 'The comic-book browser FPS';
+const ZOMBIE_MENU_SUB = 'Zombie survival co-op';
 const DEFAULT_MENU_FOOT = [
-  'First to 30 kills or best score in 10:00 wins.',
+  'Team Battle: first side to 50 knockouts. Solo: you against everyone, first to 30.',
   'Online: up to 8 players on the same server &middot; share the link with friends.',
-  'Zombie Co-op: survive escalating rounds with friends against stronger infected.',
   'Fan-made tribute &middot; three.js &middot; every texture, model &amp; sound is generated in code.',
 ].join('<br>');
 const ZOMBIE_MENU_FOOT = [
-  'Zombie Co-op: survive escalating rounds with friends on this server.',
-  'Each round adds more infected, tougher variants, and less room for mistakes.',
-  'Start the mode, invite a friend to the same URL, and hold the line together.',
+  'Survive round after round with friends on this server. Every round brings more of them, and tougher ones.',
+  'Knock them out for cash, buy guns in the outpost, and grab what they drop.',
 ].join('<br>');
 
 class Game {
   constructor() {
     this.settings = loadSettings();
+    this.zoomScale = 1;
+    this.fovKick = 0; // wider view while sliding or boosted
     this.canvas = document.getElementById('c');
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false }); // see InkRenderer
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.ink = new InkRenderer(this.renderer);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 1, 30000);
+    this.camera = new THREE.PerspectiveCamera(this.settings.fov, innerWidth / innerHeight, 4, 30000);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
     this.audio = new AudioSys();
+    this.audio.preload();
     this.audio.setMenuMusic(MENU_MUSIC);
     this.audio.setVolume(this.settings.vol);
-    this.world = buildWorld(this.scene, this.renderer);
+    this.world = buildWorld(this.scene);
     this.effects = new Effects(this.scene);
     this.player = new PlayerController(this);
     this.bots = new BotManager(this);
@@ -77,6 +93,7 @@ class Game {
     this.zombies = new ZombieManager(this);
     this.grenades = new GrenadeManager(this);
     this.loot = new LootManager(this);
+    this.pickups = new PickupManager(this);
     this.net = new NetworkClient(this);
     this.hud = new HUD(this);
     this.online = false;
@@ -100,13 +117,28 @@ class Game {
     this.armor = 0;
     this.invulnT = 0;
     this.deathT = 0;
-    this.zoomScale = 1;
     this.menuYaw = 0;
     this.targetCheckT = 0;
     this.suppressPause = false;
-    this.nades = { frag: 2, molotov: 1 };
+    this.menuOpen = false; // pause menu up; online the match keeps running behind it
+    this.nades = { ...GRENADE_LOADOUT };
     this.nadeCd = 0;
     this.points = 0;
+    this.teams = null;      // { ct, t } scores in a team battle
+    this.offlineMode = 'solo';
+    this.boosts = {};       // power-up -> seconds left
+    this.combo = 0;         // kills in quick succession
+    this.streak = 0;        // kills since the last death
+    this.lastKillT = -99;
+    const g = this; // the player, as the bots see them
+    this.me = {
+      isMe: true, team: 'ct', name: 'YOU',
+      get pos() { return g.player.pos; },
+      get alive() { return g.playerAlive; },
+      get speed() { return g.player.speedXZ; },
+      get height() { return g.player.height; },
+      eyePos: () => this.player.eyePos(),
+    };
     this.activeBuySpot = null;
     this.buyIsAmmo = false;
     this.downed = false;
@@ -121,19 +153,23 @@ class Game {
 
     this.input = {
       keys: new Set(),
-      fireHeld: false, fireClicked: false, altClicked: false,
+      fireHeld: false, fireClicked: false, altHeld: false, altClicked: false,
       jumpPressed: false, lookDX: 0, lookDY: 0,
     };
 
     this.bindInput();
     this.bindMenus();
     this.applySettingsToUI();
+    document.getElementById('menuFoot').innerHTML = DEFAULT_MENU_FOOT;
     addEventListener('resize', () => {
       this.camera.aspect = innerWidth / innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(innerWidth, innerHeight);
+      this.ink.resize();
     });
 
+    this.scene.traverse(o => { if (o.isLight) o.layers.enable(VIEW_LAYER); });
+    this.warmup();
     this.last = performance.now();
     this.renderer.setAnimationLoop(() => this.frame());
     window.__game = this; // debug handle
@@ -141,8 +177,25 @@ class Game {
     if (TEST) {
       this.audio.init = () => {}; // no gesture in test mode
       this.audio.play = () => {};
-      this.startMatch();
+      this.startMatch(qs.get('test') === 'team' ? 'team' : 'solo');
     }
+  }
+
+  // The state to return to when alive: online you can be hit, downed or respawned with the menu up.
+  get aliveState() { return this.menuOpen ? 'paused' : 'playing'; }
+
+  // Draws the world and then, unless told otherwise, the player's weapon on top of it.
+  render(weapon = true) {
+    this.ink.render(this.scene, this.camera, weapon ? VIEW_LAYER : null, this.settings.fov);
+  }
+
+  warmup() {
+    this.effects.warmup(() => this.render(), this.camera, [...WARMUP_MATERIALS, ...POWER_MATERIALS, ...Object.values(gunMaterials())]);
+  }
+
+  setMood(mood) {
+    this.world.setMood(mood);
+    this.warmup(); // the moods use different lights
   }
 
   get playerAlive() { return this.state === 'playing' || this.state === 'paused'; }
@@ -157,6 +210,8 @@ class Game {
 
     document.addEventListener('keydown', (e) => {
       if (e.code === 'Tab') e.preventDefault();
+      const inMatch = this.state === 'playing' || this.state === 'dead';
+      if (inMatch && (e.ctrlKey || e.metaKey) && GAME_KEYS.has(e.code)) e.preventDefault();
       if (e.repeat) return;
       const inGame = this.state === 'playing';
 
@@ -188,14 +243,26 @@ class Game {
       if (e.code === 'Tab') this.hud.showScoreboard(false);
     });
 
+    // Browsers never let a page block Ctrl+W, so at least ask before a crouch-walk closes the tab.
+    addEventListener('beforeunload', (e) => {
+      if (!TEST && this.state !== 'menu' && this.state !== 'end') e.preventDefault();
+    });
+
     this.canvas.addEventListener('mousedown', (e) => {
+      // The browser can drop or refuse the pointer lock at any time; a click takes it back.
+      if (!TEST && !document.pointerLockElement && !this.hud.buyOpen &&
+          (this.state === 'playing' || this.state === 'dead')) {
+        this.lockPointer();
+        return;
+      }
       if (this.state === 'playing' && (document.pointerLockElement || TEST)) {
         if (e.button === 0) { this.input.fireHeld = true; this.input.fireClicked = true; }
-        if (e.button === 2) this.input.altClicked = true;
+        if (e.button === 2) this.input.altHeld = this.input.altClicked = true;
       }
     });
     addEventListener('mouseup', (e) => {
       if (e.button === 0) this.input.fireHeld = false;
+      if (e.button === 2) this.input.altHeld = false;
     });
     addEventListener('wheel', (e) => {
       if (this.state === 'playing' && document.pointerLockElement) {
@@ -220,10 +287,12 @@ class Game {
     });
     addEventListener('blur', () => {
       this.input.keys.clear();
-      this.input.fireHeld = false;
+      this.releaseTriggers();
       if (this.state === 'playing' && !TEST) this.pause();
     });
   }
+
+  releaseTriggers() { this.input.fireHeld = this.input.altHeld = false; }
 
   lockPointer() {
     if (TEST) return;
@@ -239,7 +308,9 @@ class Game {
     document.addEventListener('pointerdown', startMenuMusic);
     document.addEventListener('keydown', startMenuMusic);
 
-    $('btnPlay').onclick = () => { this.audio.init(); this.audio.setVolume(this.settings.vol); this.startMatch(); };
+    for (const [id, mode] of [['btnTeam', 'team'], ['btnPlay', 'solo']]) {
+      $(id).onclick = () => { this.audio.init(); this.audio.setVolume(this.settings.vol); this.startMatch(mode); };
+    }
     $('btnOnline').onclick = () => this.promptOnline('deathmatch');
     $('btnZombies').onclick = () => this.showZombieMenu();
     $('btnZombieStart').onclick = () => this.promptOnline('zombies');
@@ -262,7 +333,7 @@ class Game {
         this.pendingOnlineMode = this.matchMode === 'zombies' ? 'zombies' : 'deathmatch';
         this.joinOnline();
       } else {
-        this.startMatch();
+        this.startMatch(this.offlineMode);
       }
     };
     $('btnEndMenu').onclick = () => this.toMenu();
@@ -270,7 +341,7 @@ class Game {
 
   showZombieMenu() {
     this.menuTheme = 'zombies';
-    this.world.setMood('zombie');
+    this.setMood('zombie');
     document.getElementById('menu').classList.add('zombie-theme');
     document.getElementById('menuSub').textContent = ZOMBIE_MENU_SUB;
     document.getElementById('menuFoot').innerHTML = ZOMBIE_MENU_FOOT;
@@ -281,7 +352,7 @@ class Game {
 
   showDefaultMenu(playMusic = true) {
     this.menuTheme = 'default';
-    this.world.setMood('day');
+    this.setMood('day');
     document.getElementById('menu').classList.remove('zombie-theme');
     document.getElementById('menuSub').textContent = DEFAULT_MENU_SUB;
     document.getElementById('menuFoot').innerHTML = DEFAULT_MENU_FOOT;
@@ -294,13 +365,15 @@ class Game {
     for (const id of ['menu', 'pause', 'settings', 'end']) {
       document.getElementById(id).classList.toggle('hidden', id !== name);
     }
-    if (name === 'pause') this.state = 'paused';
+    if (name === 'menu' || name === 'end') this.menuOpen = false;
+    if (name === 'pause' && this.state === 'playing') this.state = 'paused';
   }
 
   hideOverlays() {
     for (const id of ['menu', 'pause', 'settings', 'end']) {
       document.getElementById(id).classList.add('hidden');
     }
+    this.menuOpen = false;
   }
 
   applySettingsToUI() {
@@ -318,8 +391,7 @@ class Game {
       localStorage.setItem('dustproto', JSON.stringify(s));
       this.hud.applyCrosshair(s);
       this.audio.setVolume(s.vol);
-      this.camera.fov = s.fov * this.zoomScale;
-      this.camera.updateProjectionMatrix();
+      this.applyFov();
     };
     $('sensRange').oninput = () => { s.sens = +$('sensRange').value; $('sensVal').textContent = s.sens.toFixed(2); save(); };
     $('volRange').oninput = () => { s.vol = +$('volRange').value; save(); };
@@ -390,7 +462,10 @@ class Game {
     this.online = true;
     this.lastMatchWasOnline = true;
     this.matchMode = 'deathmatch';
-    this.world.setMood('day');
+    this.setMood('day');
+    this.resetFight();
+    this.pickups.setActive(true);
+    this.pickups.syncTaken(this.net.takenPickups);
     this.audio.stopMenuMusic();
     this.hideOverlays();
     this.state = 'playing';
@@ -427,7 +502,9 @@ class Game {
     this.online = true;
     this.lastMatchWasOnline = true;
     this.matchMode = 'zombies';
-    this.world.setMood('zombie');
+    this.setMood('zombie');
+    this.resetFight();
+    this.pickups.setActive(false);
     this.audio.stopMenuMusic();
     this.hideOverlays();
     this.state = 'playing';
@@ -460,6 +537,15 @@ class Game {
     document.getElementById('hud').classList.remove('hidden');
     this.hud.centerMsg('ZOMBIE CO-OP', 2);
     this.lockPointer();
+  }
+
+  // Forget the previous match: team scores, power-ups, streaks.
+  resetFight() {
+    this.teams = null;
+    this.boosts = {};
+    this.combo = this.streak = 0;
+    this.lastKillT = -99;
+    this.hud.clearFight();
   }
 
   updateZombieHud() {
@@ -496,19 +582,22 @@ class Game {
     const me = board.find(r => r.id === this.net.id) || { kills: this.score, deaths: this.deaths };
     const top = board[0];
     if (this.net.mode === 'zombies' || this.matchMode === 'zombies') {
+      this.audio.play('lose');
       document.getElementById('endTitle').textContent = 'OVERRUN';
       document.getElementById('endSub').textContent =
         `Squad reached round ${this.zombieState?.round ?? 0}. Your score: ${me.kills}.`;
     } else {
       const won = me.kills >= (top?.kills ?? 0) && (top?.id === this.net.id || me.kills > (top?.kills ?? 0));
+      this.audio.play(won ? 'win' : 'lose');
       document.getElementById('endTitle').textContent = won ? 'VICTORY' : 'MATCH OVER';
       document.getElementById('endSub').textContent = won
         ? `You topped the board with ${me.kills} kills.`
         : `${top?.name ?? 'Someone'} finished with ${top?.kills ?? 0} kills — you had ${me.kills}.`;
     }
-    document.getElementById('endBoard').innerHTML = board.map(r =>
-      `<div class="sb-row${r.id === this.net.id ? ' you' : ''}"><span class="n">${r.name}</span><span>${r.kills}</span><span>${r.deaths}</span><span>${r.ping ?? '—'}</span></div>`
-    ).join('');
+    document.getElementById('endBoard').innerHTML = this.hud.rowsHtml(board.map(r => ({
+      name: r.name, k: r.kills, d: r.deaths, ping: r.ping, you: r.id === this.net.id,
+    })));
+    this.pickups.setActive(false);
     this.grenades.clear();
     this.loot.clear();
     this.downed = false;
@@ -525,14 +614,16 @@ class Game {
     this.downed = false;
     this.hud.hideDowned();
     this.deaths++;
+    this.boosts = {};
+    this.combo = this.streak = 0;
     this.state = 'dead';
     this.deathT = this.matchMode === 'zombies' ? 999 : 3.2;
     this.audio.play('death');
-    this.input.fireHeld = false;
+    this.releaseTriggers();
     this.hud.addKill(killerName, weaponId || 'ak', 'YOU', false, true);
     this.hud.showDeath(killerName, weaponId);
     if (this.matchMode === 'zombies') this.hud.setDeathTimer('Respawning next round...');
-    this.hud.setScores(this.score, this.topOpponentScore());
+    this.showScores();
     this.player.dead = true;
   }
 
@@ -540,9 +631,9 @@ class Game {
   goDown(bleedout, by) {
     this.downed = true;
     this.downBleed = bleedout || 32;
-    this.state = 'playing';
+    this.state = this.aliveState;
     this.player.dead = false;
-    this.input.fireHeld = false;
+    this.releaseTriggers();
     this.hp = Math.max(1, this.hp);
     this.audio.play('hit');
     this.hud.hideDeath();
@@ -574,8 +665,13 @@ class Game {
     this.hud.setArmor(this.armor);
     this.hud.refreshAmmo();
     this.hud.hideDeath();
-    this.state = 'playing';
+    this.state = this.aliveState;
     this.deathT = 0;
+  }
+
+  showScores() {
+    if (this.teams) this.hud.setScores(this.teams.ct, this.teams.t);
+    else this.hud.setScores(this.score, this.topOpponentScore());
   }
 
   topOpponentScore() {
@@ -587,16 +683,21 @@ class Game {
   }
 
   // ---------------- match flow ----------------
-  startMatch() {
+  // Offline: 'solo' (everyone is after you) or 'team' (guards against raiders).
+  startMatch(mode = 'solo') {
+    const team = mode === 'team';
+    this.offlineMode = mode;
     this.online = false;
     this.lastMatchWasOnline = false;
     this.matchMode = 'deathmatch';
-    this.world.setMood('day');
+    this.setMood('day');
     this.world.setMapVariant(Math.random() < 0.5);
     this.audio.stopMenuMusic();
     this.remotes.clear();
     this.zombies.clear();
-    this.hud.setOnlineMode(false);
+    this.resetFight();
+    if (team) this.teams = { ct: 0, t: 0 };
+    this.hud.setOnlineMode(false, team ? 'team' : 'deathmatch');
     this.hideOverlays();
     this.state = 'playing';
     this.score = 0;
@@ -608,7 +709,10 @@ class Game {
     this.player.respawn(this.world.spawns[1].clone());
     this.player.yaw = Math.PI;
     this.player.pitch = 0;
-    this.bots.spawnAll(this.settings.bots, this.settings.diff);
+    const side = Math.max(2, Math.ceil((this.settings.bots + 1) / 2)); // players per team
+    if (team) this.bots.spawnAll(side * 2 - 1, this.settings.diff, side - 1);
+    else this.bots.spawnAll(this.settings.bots, this.settings.diff);
+    this.pickups.setActive(true);
     if (FREEZE) {
       // deterministic layout for screenshots
       const b0 = this.bots.bots[0];
@@ -630,19 +734,24 @@ class Game {
     this.refillNades();
     this.setBuyMarkers(false);
     document.getElementById('hud').classList.remove('hidden');
-    this.hud.centerMsg('GO GO GO!', 2);
+    this.hud.centerMsg(team ? 'TEAM BATTLE' : 'GO GO GO!', 2);
     this.audio.play('go');
     this.lockPointer();
   }
 
   pause() {
     if (this.state !== 'playing') return;
+    this.menuOpen = true;
+    this.input.keys.clear();
+    this.releaseTriggers();
+    this.hud.setBuyOpen(false);
+    this.hud.setLockHint(false);
     this.showOverlay('pause');
   }
 
   resume() {
     this.hideOverlays();
-    this.state = 'playing';
+    this.state = this.player.dead ? 'dead' : 'playing'; // may have died online meanwhile
     this.lockPointer();
   }
 
@@ -663,6 +772,8 @@ class Game {
     this.hud.hideDowned();
     this.world.setMapVariant(false);
     this.setBuyMarkers(false);
+    this.pickups.setActive(false);
+    this.resetFight();
     this.hud.setBuyPrompt(null);
     this.hud.setOnlineMode(false);
     this.state = 'menu';
@@ -679,19 +790,21 @@ class Game {
     this.suppressPause = true;
     if (document.pointerLockElement) document.exitPointerLock();
     setTimeout(() => { this.suppressPause = false; }, 100);
-    const topBot = this.bots.bots.reduce((m, b) => Math.max(m, b.kills), 0);
-    const won = this.score >= topBot;
-    document.getElementById('endTitle').textContent = won ? 'VICTORY' : 'MATCH OVER';
-    document.getElementById('endSub').textContent = won
-      ? `You topped the board with ${this.score} kills.`
-      : `Top bot finished with ${topBot} kills — you had ${this.score}.`;
-    const rows = [
-      { name: 'YOU', k: this.score, d: this.deaths, you: true },
-      ...this.bots.bots.map(b => ({ name: b.name, k: b.kills, d: b.deaths })),
-    ].sort((a, b) => b.k - a.k);
-    document.getElementById('endBoard').innerHTML = rows.map(r =>
-      `<div class="sb-row${r.you ? ' you' : ''}"><span class="n">${r.name}</span><span>${r.k}</span><span>${r.d}</span><span>—</span></div>`
-    ).join('');
+    let title, sub;
+    if (this.teams) {
+      const { ct, t } = this.teams;
+      title = ct > t ? 'VICTORY' : ct < t ? 'DEFEAT' : 'DRAW';
+      sub = `Blue ${ct} \u2013 ${t} Red. You scored ${this.score}.`;
+    } else {
+      const topBot = this.topOpponentScore(), won = this.score >= topBot;
+      title = won ? 'VICTORY' : 'MATCH OVER';
+      sub = won ? `You topped the board with ${this.score} kills.` : `Top bot finished with ${topBot} kills \u2013 you had ${this.score}.`;
+    }
+    this.audio.play(title === 'VICTORY' ? 'win' : title === 'DRAW' ? 'go' : 'lose');
+    document.getElementById('endTitle').textContent = title;
+    document.getElementById('endSub').textContent = sub;
+    document.getElementById('endBoard').innerHTML = this.hud.boardRows();
+    this.pickups.setActive(false);
     this.grenades.clear();
     this.loot.clear();
     this.downed = false;
@@ -732,7 +845,7 @@ class Game {
   }
 
   refillNades() {
-    this.nades = { frag: 2, molotov: 1 };
+    this.nades = { ...GRENADE_LOADOUT };
     this.hud.refreshNades();
   }
 
@@ -740,12 +853,7 @@ class Game {
   buildBuyMarkers() {
     this.buyMarkers = [];
     for (const s of BUY_SPOTS) {
-      const col = s.kind === 'box' ? 0xb060ff : s.kind === 'armor' ? 0x3aa0ff : 0xffc83a;
-      const m = new THREE.Mesh(
-        new THREE.BoxGeometry(11, 48, 11),
-        new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.7, roughness: 0.5, metalness: 0.2 })
-      );
-      m.position.set(s.x, s.y + 27, s.z);
+      const m = buyStation(s, this.world.materials);
       m.visible = false;
       this.scene.add(m);
       this.buyMarkers.push(m);
@@ -761,11 +869,8 @@ class Game {
     this.barricades = new Map();
     for (const b of BARRICADES) {
       const w = Math.max(14, b.x2 - b.x1), d = Math.max(14, b.z2 - b.z1);
-      const geo = new THREE.BoxGeometry(w, 130, d);
-      geo.translate(0, 65, 0);
-      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x6e4a24, roughness: 0.92, metalness: 0, emissive: 0x140a02, emissiveIntensity: 0.25 }));
+      const mesh = barricadeMesh(w, d, 130, this.world.materials);
       mesh.position.set((b.x1 + b.x2) / 2, 0, (b.z1 + b.z2) / 2);
-      mesh.castShadow = true; mesh.receiveShadow = true;
       mesh.visible = false;
       this.scene.add(mesh);
       this.barricades.set(b.id, { mesh, hp: BARRICADE_HP, max: BARRICADE_HP, cx: (b.x1 + b.x2) / 2, cz: (b.z1 + b.z2) / 2 });
@@ -777,9 +882,8 @@ class Game {
     if (!b) return;
     b.hp = hp;
     const k = Math.max(0, hp / b.max);
-    b.mesh.scale.y = Math.max(0.04, k);
+    b.mesh.userData.setHealth(k);
     b.mesh.visible = this.online && this.matchMode === 'zombies' && hp > 0;
-    b.mesh.material.color.setHex(k > 0.45 ? 0x6e4a24 : 0x803018);
   }
 
   syncBarricades(list) {
@@ -864,18 +968,93 @@ class Game {
   // ---------------- zoom ----------------
   setZoom(scale, scoped) {
     this.zoomScale = scale;
-    this.camera.fov = this.settings.fov * scale;
-    this.camera.updateProjectionMatrix();
+    this.applyFov();
     this.hud.setScope(!!scoped && scale < 1);
-    document.getElementById('xhair').style.opacity = (scoped && scale < 1) ? 0 : 1;
+  }
+
+  applyFov() {
+    this.camera.fov = this.settings.fov * this.zoomScale * (1 + this.fovKick);
+    this.camera.updateProjectionMatrix();
   }
 
   // ---------------- combat ----------------
-  shootCandidates() {
-    const targets = this.world.shootables.concat(this.bots.alivePartMeshes());
+  // Who a side fights: bots of the other side, and for the raiders also the player.
+  foesOf(team) {
+    const foes = this.bots.bots.filter(b => b.team !== team);
+    if (team === 't') foes.push(this.me);
+    return foes;
+  }
+
+  shootCandidates(allies = false) {
+    const targets = this.world.shootables.concat(this.bots.alivePartMeshes(allies));
     if (this.online && this.matchMode !== 'zombies') targets.push(...this.remotes.alivePartMeshes());
     if (this.online && this.matchMode === 'zombies') targets.push(...this.zombies.alivePartMeshes());
     return targets;
+  }
+
+  // The player knocked out a bot. Returns true if that ended the match.
+  creditKill(bot, weaponId, hs = false) {
+    this.score++;
+    bot.spottedT = -99;
+    this.hud.addKill('YOU', weaponId, bot.name, hs, true);
+    this.celebrateKill(bot.name, bot.pos, hs);
+    return this.scoreFor('ct', this.score);
+  }
+
+  // A point for a side (team battle) or for its best scorer. Returns true if that ended the match.
+  scoreFor(team, personal) {
+    if (this.teams) this.teams[team]++;
+    this.showScores();
+    if (this.online || (this.teams ? this.teams[team] < TEAM_LIMIT : personal < FRAG_LIMIT)) return false;
+    this.endMatch();
+    return true;
+  }
+
+  // Marker, sound, a word in the air, and a banner for kills in quick succession.
+  celebrateKill(name, pos, hs = false) {
+    const zed = this.matchMode === 'zombies';
+    this.combo = this.time - this.lastKillT < (zed ? 2 : COMBO_TIME) ? this.combo + 1 : 1;
+    this.lastKillT = this.time;
+    this.streak++;
+    this.audio.play('kill');
+    this.hud.hitMark('kill');
+    if (!zed) this.hud.killNote(name, hs);
+    if (pos && (!zed || Math.random() < 0.3)) {
+      const word = hs ? 'BONK!' : zed ? 'SPLAT!' : KILL_WORDS[Math.floor(Math.random() * KILL_WORDS.length)];
+      this.effects.word(word, pos.clone().setY(pos.y + 88), hs ? '#ff5a36' : zed ? '#7ddc3c' : '#ffc92e', 58);
+    }
+    const banner = zed
+      ? (this.combo >= 5 && this.combo % 5 === 0 ? `COMBO x${this.combo}` : null)
+      : STREAK_NAMES[this.streak] ?? (this.combo > 1 ? COMBO_NAMES[Math.min(this.combo, 5) - 2] : null);
+    if (banner) { this.hud.banner(banner); this.audio.play('streak'); }
+  }
+
+  // Everything that tells the player a hit landed. foe: a bot, an online player or a zombie.
+  showHit(foe, point, dir, dmg, hs) {
+    this.effects.blood(point, dir, foe.type ? GOO : BLOOD);
+    this.hud.hitMark(hs ? 'head' : '');
+    this.hud.damageNumber(foe, point, dmg, hs);
+  }
+
+  // Extra damage from power-ups. Online the server decides; this is then only what gets shown.
+  boosted(dmg, foe) {
+    if (foe.type && this.boosts.insta) return Math.max(dmg, foe.hp);
+    return this.boosts.damage ? dmg * DAMAGE_MUL : dmg;
+  }
+
+  // A power-up takes effect. Online the server has already done its part.
+  takePower(kind, dur = (PICKUPS[kind] ?? DROPS[kind]).dur) {
+    const def = PICKUPS[kind] ?? DROPS[kind];
+    if (kind === 'health') this.hp = Math.min(100, this.hp + def.amount);
+    else if (kind === 'armor') this.armor = 100;
+    else if (kind === 'ammo' || kind === 'maxammo') this.arsenal.refillAll();
+    else if (dur) this.boosts[kind] = dur;
+    if (kind === 'maxammo') this.refillNades();
+    this.hud.setHealth(this.hp);
+    this.hud.setArmor(this.armor);
+    this.hud.refreshAmmo();
+    this.audio.play(kind === 'ammo' ? 'magin' : 'power');
+    this.hud.powerNote(def.label, POWER_COLOR[kind]);
   }
 
   fireBullet(def, origin, dir, muzzlePos, showTracer = true) {
@@ -886,42 +1065,19 @@ class Game {
     if (showTracer) this.effects.tracer(muzzlePos || origin, end);
 
     if (!hit) return;
-    const ud = hit.object.userData;
-    if (ud.bot) {
-      const bot = ud.bot;
-      const falloff = Math.pow(def.rangeMod, hit.distance / 500);
-      const dmg = def.dmg * ud.mult * falloff;
+    const ud = hit.object.userData, foe = ud.bot || ud.remote || ud.zombie;
+    if (foe) {
       const hs = ud.part === 'head';
-      this.effects.blood(hit.point, dir);
+      const dmg = this.boosted(bulletDamage(def, (ud.zombie ? ZOMBIE_PART_MULT : PLAYER_PART_MULT)[ud.part], hit.distance), foe);
       this.audio.play(hs ? 'dink' : 'hit');
-      const killed = this.bots.applyDamage(bot, dmg, ud.part, def.id);
-      if (killed) {
-        this.score++;
-        bot.spottedT = -99;
-        this.audio.play('kill');
-        this.hud.addKill('YOU', def.id, bot.name, hs, true);
-        this.hud.setScores(this.score, this.topOpponentScore());
-        if (!this.online && this.score >= FRAG_LIMIT) this.endMatch();
+      this.showHit(foe, hit.point, dir, dmg, hs);
+      if (ud.bot) {
+        if (this.bots.applyDamage(foe, dmg)) this.creditKill(foe, def.id, hs);
+      } else {
+        foe.flashHit();
+        if (ud.zombie) this.net.sendZombieHit(foe.id, ud.part);
+        else this.net.sendHit(foe.id, ud.part);
       }
-    } else if (ud.remote) {
-      if (this.matchMode === 'zombies') return;
-      const remote = ud.remote;
-      const falloff = Math.pow(def.rangeMod, hit.distance / 500);
-      const dmg = def.dmg * ud.mult * falloff;
-      const hs = ud.part === 'head';
-      this.effects.blood(hit.point, dir);
-      this.audio.play(hs ? 'dink' : 'hit');
-      remote.flashHit();
-      if (this.online) this.net.sendHit(remote.id, dmg, ud.part, def.armorPen ?? 0.6);
-    } else if (ud.zombie) {
-      const zombie = ud.zombie;
-      const falloff = Math.pow(def.rangeMod, hit.distance / 500);
-      const dmg = def.dmg * ud.mult * falloff;
-      const hs = ud.part === 'head';
-      this.effects.blood(hit.point, dir);
-      this.audio.play(hs ? 'dink' : 'hit');
-      zombie.flashHit();
-      if (this.online) this.net.sendZombieHit(zombie.id, dmg, ud.part);
     } else {
       const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
       this.effects.impact(hit.point, n);
@@ -929,7 +1085,7 @@ class Game {
     }
   }
 
-  meleeAttack(dmg) {
+  meleeAttack(heavy) {
     const origin = this.player.eyePos();
     const dir = this.player.lookDir();
     this.raycaster.set(origin, dir);
@@ -938,31 +1094,18 @@ class Game {
     const hit = this.raycaster.intersectObjects(this.shootCandidates(), false)[0];
     this.raycaster.far = prevFar;
     if (!hit) return;
-    const ud = hit.object.userData;
-    if (ud.bot) {
-      this.effects.blood(hit.point, dir);
+    const ud = hit.object.userData, foe = ud.bot || ud.remote || ud.zombie;
+    if (foe) {
+      const hs = ud.part === 'head', headMul = MELEE_HEAD_MULT[ud.zombie ? 'zombie' : 'player'];
+      const dmg = this.boosted((heavy ? WEAPONS.knife.heavyDmg : WEAPONS.knife.dmg) * (hs ? headMul : 1), foe);
       this.audio.play('knife_hit');
-      const killed = this.bots.applyDamage(ud.bot, dmg * (ud.part === 'head' ? 1.5 : 1), ud.part, 'knife');
-      if (killed) {
-        this.score++;
-        this.audio.play('kill');
-        this.hud.addKill('YOU', 'knife', ud.bot.name, false, true);
-        this.hud.setScores(this.score, this.topOpponentScore());
-        if (!this.online && this.score >= FRAG_LIMIT) this.endMatch();
+      this.showHit(foe, hit.point, dir, dmg, hs);
+      if (ud.bot) {
+        if (this.bots.applyDamage(foe, dmg)) this.creditKill(foe, 'knife');
+      } else {
+        foe.flashHit();
+        this.net.sendMelee(foe.id, ud.part, heavy);
       }
-    } else if (ud.remote) {
-      if (this.matchMode === 'zombies') return;
-      this.effects.blood(hit.point, dir);
-      this.audio.play('knife_hit');
-      ud.remote.flashHit();
-      if (this.online) {
-        this.net.sendMelee(ud.remote.id, dmg, ud.part);
-      }
-    } else if (ud.zombie) {
-      this.effects.blood(hit.point, dir);
-      this.audio.play('knife_hit');
-      ud.zombie.flashHit();
-      if (this.online) this.net.sendZombieHit(ud.zombie.id, dmg, ud.part);
     } else {
       this.audio.play('knife_wall');
       const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
@@ -970,6 +1113,7 @@ class Game {
     }
   }
 
+  // A bot fires: each pellet hits the first foe in its way, unless a wall comes first.
   botShoot(bot, origin, dirN) {
     const def = bot.def;
     this.audio.play('shot_' + def.id, origin);
@@ -978,13 +1122,9 @@ class Game {
     const pellets = def.pellets || 1;
     const spread = def.pelletSpread ?? 0;
     const maxRange = pellets > 1 ? 900 : 4096;
-    let totalDmg = 0;
-    let hitKind = 'body';
-    let hitPoint = null;
-    let hitDir = null;
-    let wallEnd = null;
-    let wallHit = null;
-    let nearMiss = false;
+    const foes = this.foesOf(bot.team).filter(f => f.alive && !(f.isMe && this.invulnT > 0));
+    const wounds = new Map(); // foe -> { dmg, hs, point, dir }
+    let end = null, wallHit = null, nearMiss = false;
 
     for (let i = 0; i < pellets; i++) {
       const dir = dirN.clone();
@@ -996,48 +1136,45 @@ class Game {
       }
 
       const wall = this.world.raycast(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, maxRange);
-      const tWall = wall ? wall.t : maxRange;
-
-      if (this.playerAlive && this.invulnT <= 0) {
-        const p = this.player;
-        const pb = {
-          minX: p.pos.x - 16, minY: p.pos.y, minZ: p.pos.z - 16,
-          maxX: p.pos.x + 16, maxY: p.pos.y + p.height, maxZ: p.pos.z + 16,
-        };
-        const hitP = rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, pb, tWall);
-        if (hitP) {
-          const falloff = Math.pow(def.rangeMod, hitP.t / 500);
-          const hs = Math.random() < (pellets > 1 ? 0.04 : 0.10);
-          totalDmg += def.dmg * falloff * (hs ? 2.1 : 1);
-          if (hs) hitKind = 'head';
-          hitPoint = origin.clone().addScaledVector(dir, hitP.t);
-          hitDir = dir;
-        }
+      let t = wall ? wall.t : maxRange, victim = null;
+      for (const f of foes) {
+        const p = f.pos;
+        const body = { minX: p.x - 16, minY: p.y, minZ: p.z - 16, maxX: p.x + 16, maxY: p.y + f.height, maxZ: p.z + 16 };
+        const hit = rayAABB(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, body, t);
+        if (hit) { t = hit.t; victim = f; }
+      }
+      if (victim) {
+        const w = wounds.get(victim) ?? wounds.set(victim, { dmg: 0, hs: false, point: null, dir }).get(victim);
+        const hs = Math.random() < (pellets > 1 ? 0.04 : 0.10);
+        w.dmg += def.dmg * Math.pow(def.rangeMod, t / 500) * (hs ? 2.1 : 1);
+        w.hs ||= hs;
+        w.point = origin.clone().addScaledVector(dir, t);
       }
 
       if (i === 0) {
-        const end = origin.clone().addScaledVector(dir, tWall);
+        end = origin.clone().addScaledVector(dir, t);
         this.effects.tracer(origin, end);
-        if (wall) {
-          wallEnd = end;
-          wallHit = wall;
-        }
+        wallHit = victim ? null : wall;
         const toP = this.player.eyePos().sub(origin);
         const along = toP.dot(dir);
-        if (along > 0 && along < tWall && toP.addScaledVector(dir, -along).length() < 70) nearMiss = true;
+        if (bot.team === 't' && along > 0 && along < t && toP.addScaledVector(dir, -along).length() < 70) nearMiss = true;
       }
     }
 
-    if (totalDmg > 0) {
-      if (hitPoint) {
-        this.effects.blood(hitPoint, hitDir);
+    for (const [foe, w] of wounds) {
+      this.effects.blood(w.point, w.dir);
+      if (foe.isMe) this.damagePlayer(w.dmg, bot.pos, bot, w.hs ? 'head' : 'body', def.armorPen ?? 0.6);
+      else if (this.bots.applyDamage(foe, w.dmg, bot)) {
+        bot.kills++;
+        this.hud.addKill(bot.name, bot.weaponId, foe.name, w.hs, false, bot.team);
+        if (this.scoreFor(bot.team, bot.kills)) return;
       }
-      this.damagePlayer(totalDmg, bot.pos, bot, hitKind, def.armorPen ?? 0.6);
-    } else if (wallEnd && wallHit) {
-      this.effects.impact(wallEnd, { x: wallHit.nx, y: wallHit.ny, z: wallHit.nz });
-      this.audio.play('impact', wallEnd);
-      if (nearMiss) this.audio.play('whiz');
     }
+    if (!wounds.size && wallHit) {
+      this.effects.impact(end, { x: wallHit.nx, y: wallHit.ny, z: wallHit.nz });
+      this.audio.play('impact', end);
+    }
+    if (nearMiss && !wounds.has(this.me)) this.audio.play('whiz');
   }
 
   damagePlayer(dmg, fromPos, attacker, kind = 'body', armorPen = 0.6) {
@@ -1065,16 +1202,17 @@ class Game {
 
   killPlayer(attacker, kind) {
     this.deaths++;
+    this.boosts = {};
+    this.combo = this.streak = 0;
     this.state = 'dead';
     this.deathT = 3.2;
     this.audio.play('death');
-    this.input.fireHeld = false;
+    this.releaseTriggers();
     if (attacker) {
       attacker.kills++;
-      this.hud.addKill(attacker.name, attacker.weaponId, 'YOU', kind === 'head', true);
+      this.hud.addKill(attacker.name, attacker.weaponId, 'YOU', kind === 'head', true, 't');
       this.hud.showDeath(attacker.name, attacker.weaponId);
-      this.hud.setScores(this.score, this.topOpponentScore());
-      if (!this.online && attacker.kills >= FRAG_LIMIT) { this.endMatch(); return; }
+      if (this.scoreFor('t', attacker.kills)) return;
     } else {
       this.hud.addKill('Gravity', 'fall', 'YOU', false, true);
       this.hud.showDeath('gravity', null);
@@ -1083,8 +1221,8 @@ class Game {
   }
 
   respawnPlayer() {
-    // farthest spawn from living bots, no line of sight if possible
-    const alive = this.bots.bots.filter(b => b.alive);
+    // farthest spawn from living foes, no line of sight if possible
+    const alive = this.foesOf('ct').filter(b => b.alive);
     const scored = this.world.spawns.map(s => {
       let minD = Infinity, seen = false;
       for (const b of alive) {
@@ -1119,17 +1257,18 @@ class Game {
       const r = 1050;
       this.camera.position.set(Math.sin(this.menuYaw) * r, 420, Math.cos(this.menuYaw) * r * 0.8 - 100);
       this.camera.lookAt(0, 40, -150);
-      this.effects.update(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.effects.update(dt, this.camera.position);
+      this.render(false);
       return;
     }
 
-    if (this.state === 'paused') {
-      this.renderer.render(this.scene, this.camera);
+    if (this.state === 'paused' && !this.online) {
+      this.render();
       return;
     }
 
-    // playing or dead
+    // playing or dead (or, online, behind the pause menu — the server doesn't stop for us)
+    this.hud.setLockHint(!TEST && !document.pointerLockElement && !this.hud.buyOpen && this.state === 'playing');
     this.time += dt;
     this.invulnT -= dt;
     this.nadeCd -= dt;
@@ -1153,7 +1292,9 @@ class Game {
       this.hud.setDownedBleed(Math.max(0, this.downBleed), 32);
     }
 
-    this.player.update(dt, this.input, this.downed ? 80 : this.arsenal.moveSpeed());
+    for (const kind in this.boosts) if ((this.boosts[kind] -= dt) <= 0) delete this.boosts[kind];
+
+    this.player.update(dt, this.input, this.downed ? 80 : this.arsenal.moveSpeed() * (this.boosts.speed ? SPEED_MUL : 1));
     if (this.state === 'playing') {
       this.arsenal.update(dt, this.input);
     }
@@ -1166,14 +1307,23 @@ class Game {
       }
       this.net.update(dt);
     }
-    this.effects.update(dt);
+    this.effects.update(dt, this.camera.position);
     this.grenades.update(dt);
     this.loot.update(dt);
+    this.pickups.update(dt);
+
+    const kick = this.player.sliding ? 0.09 : this.boosts.speed && this.player.speedXZ > 150 ? 0.06 : 0;
+    if (Math.abs(kick - this.fovKick) > 0.0005) {
+      this.fovKick = lerp(this.fovKick, kick, Math.min(1, dt * 9));
+      this.applyFov();
+    }
 
     // camera from player (+ death roll)
     const eye = this.player.eyePos();
     this.camera.position.copy(eye);
-    const roll = this.state === 'dead' ? Math.min(1, (3.2 - this.deathT) * 3) * 0.55 : (this.downed ? 0.13 : 0);
+    this.camera.position.y -= this.player.landKick * 4;
+    this.slideRoll = lerp(this.slideRoll ?? 0, this.player.sliding ? 0.045 : 0, Math.min(1, dt * 10));
+    const roll = this.state === 'dead' ? Math.min(1, (3.2 - this.deathT) * 3) * 0.55 : (this.downed ? 0.13 : this.slideRoll);
     if (this.state === 'dead') this.camera.position.y -= Math.min(1, (3.2 - this.deathT) * 3) * 22;
     else if (this.downed) this.camera.position.y -= 32; // crawling low
     this.camera.rotation.set(
@@ -1185,17 +1335,18 @@ class Game {
     // audio listener
     this.audio.updateListener(eye, this.player.rightDir());
 
-    // enemy name under crosshair
+    // name under crosshair
     this.targetCheckT -= dt;
     if (this.targetCheckT <= 0 && this.state === 'playing') {
       this.targetCheckT = 0.12;
       this.raycaster.set(eye, this.player.lookDir());
-      const hit = this.raycaster.intersectObjects(this.shootCandidates(), false)[0];
-      const ud = hit?.object?.userData;
-      this.hud.setTarget(ud?.bot?.name || ud?.remote?.name || ud?.zombie?.name || null);
+      const hit = this.raycaster.intersectObjects(this.shootCandidates(true), false)[0];
+      const ud = hit?.object?.userData, who = ud?.bot || ud?.remote || ud?.zombie;
+      this.hud.setTarget(who?.name ?? null, who?.team === 'ct' || (!!ud?.remote && this.matchMode === 'zombies'));
     }
 
     this.updateBuyStations();
+    for (const m of this.buyMarkers) m.userData.item.rotation.y += dt * 0.9;
     this.hud.update(dt);
 
     // consume per-frame input
@@ -1204,7 +1355,7 @@ class Game {
     this.input.fireClicked = false;
     this.input.altClicked = false;
 
-    this.renderer.render(this.scene, this.camera);
+    this.render(this.state !== 'dead');
   }
 
   renderGameToText() {
@@ -1221,6 +1372,7 @@ class Game {
     }));
     const bots = this.bots.bots.filter(b => b.alive).map(b => ({
       name: b.name,
+      team: b.team,
       x: Math.round(b.pos.x),
       y: Math.round(b.pos.y),
       z: Math.round(b.pos.z),
@@ -1255,6 +1407,8 @@ class Game {
       },
       weapon: this.arsenal.def?.id ?? null,
       score: this.score,
+      teams: this.teams,
+      boosts: this.boosts,
       deaths: this.deaths,
       timeLeft: Math.ceil(this.timeLeft),
       remotes,

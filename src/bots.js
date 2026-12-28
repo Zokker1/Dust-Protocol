@@ -1,15 +1,24 @@
-// Enemy bots: blocky T-side models with separate head hitboxes, waypoint patrol
+// Bots: raiders ('t'), and in team battle guards ('ct') on the player's side. Waypoint patrol
 // (A* over the world nav graph), and combat AI with reaction time, burst fire,
 // strafing, and target memory. Bots use the same AABB collide-and-slide as the player.
+// Foes are other bots or game.me, which offers the same few fields for the player.
 import * as THREE from 'three';
-import { clamp, lerp, gaussian } from './utils.js';
+import { clamp, gaussian, disposeModel } from './utils.js';
 import { WEAPONS } from './weapons.js';
+import { PLAYER_PART_MULT } from './weaponStats.js';
+import { SoldierModel, allyMarker } from './characters.js';
+import { BLOOD } from './effects.js';
 
-const HW = 16, H = 72, STEP = 18, EPS = 0.03, GRAVITY = 800;
+const HW = 16, H = 72, STEP = 18, EPS = 0.03, GRAVITY = 800, JUMP_VEL = 302;
+const NODE_RADIUS = 14;               // how close counts as having reached a path node
+const STUCK_TIME = 0.6, STUCK_DIST = 25; // less progress than this while walking = stuck
+const DETOUR_TIME = 0.5;
+const SIGHT = 3200, FADE_AT = 2.2;    // how far bots see; when a body disappears
 
 export const BOT_NAMES = [
   'Rush_B_Boris', 'OneTapOleg', 'DustDevil', 'FlickWizard', 'SilentEco',
   'CrouchPeek', 'SmokeMid', 'NadeLord', 'EcoFrog', 'PeekABoo',
+  'SlideKing', 'PixelPekka', 'BunnyHopper', 'LagLasse',
 ];
 
 const DIFFICULTY = {
@@ -18,77 +27,20 @@ const DIFFICULTY = {
   hard: { err: 0.8, reaction: 0.3, burstMax: 8 },
 };
 
-function buildBotModel() {
-  const g = new THREE.Group();
-  const mat = (c, r = 0.85) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: 0.05 });
-  const parts = {};
-
-  const mkLeg = (x) => {
-    const geo = new THREE.BoxGeometry(10, 30, 10);
-    geo.translate(0, -15, 0); // pivot at hip
-    const m = new THREE.Mesh(geo, mat(0x55503f));
-    m.position.set(x, 30, 0);
-    g.add(m);
-    return m;
-  };
-  parts.legL = mkLeg(-6.5);
-  parts.legR = mkLeg(6.5);
-
-  parts.torso = new THREE.Mesh(new THREE.BoxGeometry(26, 28, 15), mat(0x8a7a55));
-  parts.torso.position.set(0, 44, 0);
-  g.add(parts.torso);
-  parts.vest = new THREE.Mesh(new THREE.BoxGeometry(27, 17, 16), mat(0x47412f));
-  parts.vest.position.set(0, 46, 0);
-  g.add(parts.vest);
-
-  parts.head = new THREE.Mesh(new THREE.BoxGeometry(12, 12, 12), mat(0xc09368));
-  parts.head.position.set(0, 64, 0);
-  g.add(parts.head);
-  const wrap = new THREE.Mesh(new THREE.BoxGeometry(13, 5, 13), mat(0x3c3a35));
-  wrap.position.set(0, 68.5, 0);
-  g.add(wrap);
-
-  const mkArm = (x) => {
-    const geo = new THREE.BoxGeometry(6, 6, 22);
-    geo.translate(0, 0, -9);
-    const m = new THREE.Mesh(geo, mat(0x7c6e4c));
-    m.position.set(x, 52, 0);
-    m.rotation.set(-0.12, x > 0 ? 0.18 : -0.18, 0);
-    g.add(m);
-    return m;
-  };
-  parts.armL = mkArm(-9);
-  parts.armR = mkArm(9);
-
-  const gunGeo = new THREE.BoxGeometry(3, 4.5, 26);
-  gunGeo.translate(0, 0, -13);
-  parts.gun = new THREE.Mesh(gunGeo, mat(0x22242a, 0.4));
-  parts.gun.position.set(2.5, 50, -4);
-  g.add(parts.gun);
-  parts.muzzleRef = new THREE.Object3D();
-  parts.muzzleRef.position.set(0, 0, -26);
-  parts.gun.add(parts.muzzleRef);
-
-  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  return { group: g, parts };
-}
-
 class Bot {
-  constructor(name, weaponId, manager) {
+  constructor(name, weaponId, manager, team = 't') {
     this.name = name;
+    this.team = team;
     this.weaponId = weaponId;
     this.mgr = manager;
     this.world = manager.game.world;
-    const { group, parts } = buildBotModel();
-    this.group = group;
-    this.parts = parts;
-    this.hitParts = [
-      [parts.head, 4, 'head'],
-      [parts.torso, 1, 'torso'], [parts.vest, 1, 'torso'],
-      [parts.armL, 1, 'arm'], [parts.armR, 1, 'arm'],
-      [parts.legL, 0.75, 'leg'], [parts.legR, 0.75, 'leg'],
-    ];
-    for (const [mesh, mult, part] of this.hitParts) mesh.userData = { bot: this, mult, part };
+    this.model = new SoldierModel(team, manager.bots.filter(b => b.team === team).length % (team === 't' ? 3 : 2), { bot: this });
+    if (team === 'ct') this.model.group.add(allyMarker());
+    this.model.setWeapon(weaponId);
+    this.group = this.model.group;
+    this.parts = this.model.parts;
+    this.hitParts = this.model.hitParts;
+    for (const [mesh, part] of this.hitParts) mesh.userData.mult = PLAYER_PART_MULT[part];
 
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
@@ -105,6 +57,10 @@ class Bot {
     this.path = null;
     this.pathIdx = 0;
     this.repathT = 0;
+    this.stuckT = 0;
+    this.stuckPos = new THREE.Vector3();
+    this.detourT = 0;
+    this.detourYaw = 0;
     this.lastSeenPos = new THREE.Vector3();
     this.lastSeenT = -99;
     this.reactionT = 0;
@@ -120,9 +76,12 @@ class Bot {
     this.spottedT = -99;
     this.pingT = -99;
     this.percT = Math.random() * 0.12;
-    this.canSee = false;
+    this.target = null;   // foe in view
+    this.lastFoe = null;  // the one being fought or hunted
   }
 
+  get speed() { return Math.hypot(this.vel.x, this.vel.z); }
+  get height() { return H; }
   get def() { return WEAPONS[this.weaponId]; }
   eyePos() { return new THREE.Vector3(this.pos.x, this.pos.y + 64, this.pos.z); }
 
@@ -189,68 +148,74 @@ class Bot {
     }
   }
 
+  // The nearest foe in view, preferring the one already being fought.
+  _look(eye) {
+    const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
+    let best = null, bestD = SIGHT;
+    for (const foe of this.mgr.game.foesOf(this.team)) {
+      if (!foe.alive) continue;
+      const at = foe.eyePos(), dx = at.x - eye.x, dz = at.z - eye.z;
+      const dist = Math.hypot(dx, at.y - eye.y, dz), rank = foe === this.lastFoe ? dist * 0.7 : dist;
+      if (dist >= SIGHT || rank >= bestD) continue;
+      if (dist >= 280 && (dx * fx + dz * fz) / (Math.hypot(dx, dz) || 1) <= 0.25) continue; // behind
+      if (this.world.losClear(eye, at, 0)) { best = foe; bestD = rank; }
+    }
+    return best;
+  }
+
   update(dt) {
     const game = this.mgr.game;
     if (!this.alive) {
+      if (this.deadT < FADE_AT && this.deadT + dt >= FADE_AT) game.effects.poof(this.pos, BLOOD, 0.7);
       this.deadT += dt;
       const k = Math.min(1, this.deadT / 0.3);
       this.group.rotation.z = this.fallDir * k * Math.PI / 2;
       this.group.position.y = this.pos.y + 2 - k * 0;
-      if (this.deadT > 2.2) this.group.visible = false;
+      if (this.deadT > FADE_AT) this.group.visible = false;
       this.respawnT -= dt;
       if (this.respawnT <= 0) this.mgr.respawn(this);
       return;
     }
 
-    const player = game.player;
-    const playerAlive = game.playerAlive;
-    const eye = this.eyePos();
-    const pEye = player.eyePos();
-    const toPlayer = pEye.clone().sub(eye);
-    const dist = toPlayer.length();
+    const player = game.player, eye = this.eyePos();
+    const dist = player.eyePos().distanceTo(eye); // to the listener, for footsteps
 
     // perception (staggered ~10Hz)
     this.percT -= dt;
     if (this.percT <= 0) {
       this.percT = 0.1;
-      this.canSee = false;
-      if (playerAlive && dist < 3200) {
-        const facing = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-        const dirN = toPlayer.clone().normalize();
-        const inFov = dist < 280 || facing.dot(new THREE.Vector3(dirN.x, 0, dirN.z).normalize()) > 0.25;
-        if (inFov && this.world.losClear({ x: eye.x, y: eye.y, z: eye.z }, { x: pEye.x, y: pEye.y, z: pEye.z }, 0)) {
-          this.canSee = true;
-        }
-      }
-      // is the bot on the player's radar?
-      if (playerAlive) {
-        const lookDot = player.lookDir().dot(toPlayer.clone().normalize().negate());
-        if (lookDot > 0.45 && this.world.losClear({ x: pEye.x, y: pEye.y, z: pEye.z }, { x: eye.x, y: eye.y, z: eye.z }, 0)) {
-          this.spottedT = game.time;
-        }
+      this.target = this._look(eye);
+      // Foes seen by the player or a teammate show on the radar.
+      if (this.team === 'ct') { if (this.target) this.target.spottedT = game.time; }
+      else if (game.playerAlive) {
+        const pEye = player.eyePos();
+        if (player.lookDir().dot(eye.clone().sub(pEye).normalize()) > 0.45 && this.world.losClear(pEye, eye, 0)) this.spottedT = game.time;
       }
     }
+    if (this.target && !this.target.alive) this.target = null;
+    const foe = this.target;
 
-    if (this.canSee) {
-      if (this.state !== 'combat') {
+    if (foe) {
+      if (this.state !== 'combat' || this.lastFoe !== foe) {
         this.state = 'combat';
         this.reactionT = this.mgr.diff.reaction * (0.8 + Math.random() * 0.6);
         this.burstLeft = 0;
         this.burstCd = 0.1;
       }
-      this.lastSeenPos.copy(player.pos);
+      this.lastFoe = foe;
+      this.lastSeenPos.copy(foe.pos);
       this.lastSeenT = game.time;
     } else if (this.state === 'combat' && game.time - this.lastSeenT > 3.5) {
       this.state = 'hunt';
       this.path = null;
     }
-    if (!playerAlive && this.state !== 'patrol') { this.state = 'patrol'; this.path = null; }
+    if (this.state !== 'patrol' && this.lastFoe && !this.lastFoe.alive) { this.state = 'patrol'; this.path = null; this.lastFoe = null; }
 
     const speed = this.def.speed * 0.92;
 
-    if (this.state === 'combat' && this.canSee) {
-      // face player
-      this.targetYaw = Math.atan2(-toPlayer.x, -toPlayer.z);
+    if (foe && this.state === 'combat') {
+      const foeEye = foe.eyePos(), foeDist = foeEye.distanceTo(eye);
+      this.targetYaw = Math.atan2(eye.x - foeEye.x, eye.z - foeEye.z);
       // strafe / spacing
       this.strafeT -= dt;
       if (this.strafeT <= 0) {
@@ -262,11 +227,11 @@ class Bot {
       let mx = right.x * this.strafeDir, mz = right.z * this.strafeDir;
       if (this.weaponId === 'awp') { mx = 0; mz = 0; }
       else if (this.weaponId === 'nova') {
-        if (dist > 420) { mx += fwd.x; mz += fwd.z; }
-        else if (dist < 180) { mx -= fwd.x * 0.5; mz -= fwd.z * 0.5; }
+        if (foeDist > 420) { mx += fwd.x; mz += fwd.z; }
+        else if (foeDist < 180) { mx -= fwd.x * 0.5; mz -= fwd.z * 0.5; }
       }
-      else if (dist > 950) { mx += fwd.x; mz += fwd.z; }
-      else if (dist < 220) { mx -= fwd.x * 0.8; mz -= fwd.z * 0.8; }
+      else if (foeDist > 950) { mx += fwd.x; mz += fwd.z; }
+      else if (foeDist < 220) { mx -= fwd.x * 0.8; mz -= fwd.z * 0.8; }
       const ml = Math.hypot(mx, mz);
       const cs = (this.weaponId === 'awp' || this.weaponId === 'nova') ? 0 : 0.55;
       this.vel.x = ml > 0 ? mx / ml * speed * cs : 0;
@@ -284,7 +249,7 @@ class Bot {
           this.burstCd = this.def.id === 'awp' ? 1.6 : this.def.id === 'nova' ? 0.85 + Math.random() * 0.35 : 0.4 + Math.random() * 0.5;
         }
         if (this.burstLeft > 0 && this.shotCd <= 0) {
-          this.shoot(pEye, dist);
+          this.shoot(foe, foeEye);
           this.burstLeft--;
           this.shotCd = this.def.id === 'nova' ? 0.95 : (60 / this.def.rpm) * 1.12;
           if (this.burstLeft === 0) this.burstCd = 0.45 + Math.random() * 0.55;
@@ -300,8 +265,12 @@ class Bot {
     } else {
       // patrol to random waypoints
       if (!this.path || this.pathIdx >= this.path.length) {
-        const wps = this.world.waypoints;
-        const target = wps[Math.floor(Math.random() * wps.length)].pos;
+        const wps = this.world.waypoints.filter(w => w.edges.length); // skip any inside a container
+        let target = wps[Math.floor(Math.random() * wps.length)].pos;
+        if (game.teams && Math.random() < 0.65) { // team battle: go where the fight is
+          const foes = game.foesOf(this.team).filter(f => f.alive);
+          if (foes.length) target = foes[Math.floor(Math.random() * foes.length)].pos;
+        }
         this.path = this.world.navPath(this.pos, target);
         this.pathIdx = 0;
       }
@@ -337,8 +306,7 @@ class Bot {
       }
     }
     const sw = Math.min(1, spd / 200) * Math.sin(this.walkCycle);
-    this.parts.legL.rotation.x = sw * 0.75;
-    this.parts.legR.rotation.x = -sw * 0.75;
+    this.model.setStride(sw);
     this.group.position.copy(this.pos);
     this.group.rotation.y = this.yaw;
     this.group.rotation.z = 0;
@@ -346,7 +314,7 @@ class Bot {
     if (this.hitFlash > 0) {
       this.hitFlash -= dt;
       const e = Math.max(0, this.hitFlash) * 6;
-      for (const [mesh] of this.hitParts) mesh.material.emissive?.setRGB(e, 0, 0);
+      this.model.flash(e, 0, 0);
     }
   }
 
@@ -357,29 +325,51 @@ class Bot {
       this.repathT = 1.5;
     }
     this.repathT -= dt;
-    if (!this.path || this.pathIdx >= this.path.length) { this.vel.x = this.vel.z = 0; return; }
+    if (!this.path || this.pathIdx >= this.path.length) { this.vel.x = this.vel.z = 0; this.stuckT = 0; return; }
+
+    // Stuck (corner, another bot, a doorway jam)? Hop off in a random direction, then replan.
+    if (this.detourT > 0) {
+      this.detourT -= dt;
+      this.vel.x = -Math.sin(this.detourYaw) * speed;
+      this.vel.z = -Math.cos(this.detourYaw) * speed;
+      if (this.detourT <= 0) { this.path = null; this.repathT = 0; this.stuckT = 0; }
+      return;
+    }
+    if (this.stuckT === 0) this.stuckPos.copy(this.pos);
+    this.stuckT += dt;
+    if (this.stuckT >= STUCK_TIME) {
+      const stuck = Math.hypot(this.pos.x - this.stuckPos.x, this.pos.z - this.stuckPos.z) < STUCK_DIST;
+      this.stuckT = 0;
+      if (stuck) {
+        this.detourT = DETOUR_TIME;
+        this.detourYaw = Math.random() * Math.PI * 2;
+        if (this.onGround) { this.vel.y = JUMP_VEL; this.onGround = false; }
+        return;
+      }
+    }
+
     const node = this.path[this.pathIdx];
     const dx = node.x - this.pos.x, dz = node.z - this.pos.z;
     const d = Math.hypot(dx, dz);
-    if (d < 45) { this.pathIdx++; return; }
+    if (d < NODE_RADIUS) { this.pathIdx++; return; }
     this.vel.x = dx / d * speed;
     this.vel.z = dz / d * speed;
     this.targetYaw = Math.atan2(-dx, -dz);
   }
 
-  shoot(pEye, dist) {
+  shoot(foe, foeEye) {
     const game = this.mgr.game;
     const muzzle = new THREE.Vector3();
     this.parts.muzzleRef.getWorldPosition(muzzle);
-    // aim at player eye-ish with gaussian error
-    const target = pEye.clone();
+    // aim eye-ish with gaussian error
+    const target = foeEye.clone();
     target.y -= 6 + Math.random() * 18; // aim center mass
     const dir = target.sub(muzzle);
     const d = dir.length();
     dir.normalize();
     const err = 0.012 * this.mgr.diff.err * (1 + d / 1500) *
-      (game.player.speedXZ > 140 ? 1.35 : 1) *
-      (Math.hypot(this.vel.x, this.vel.z) > 50 ? 1.3 : 1);
+      (foe.speed > 140 ? 1.35 : 1) *
+      (this.speed > 50 ? 1.3 : 1);
     dir.x += gaussian() * err;
     dir.y += gaussian() * err * 0.7;
     dir.z += gaussian() * err;
@@ -396,68 +386,72 @@ export class BotManager {
     this.diff = DIFFICULTY.normal;
   }
 
-  spawnAll(count, difficulty) {
+  // `allies` of the bots fight on the player's side (team battle).
+  spawnAll(count, difficulty, allies = 0) {
     this.diff = DIFFICULTY[difficulty] || DIFFICULTY.normal;
-    for (const b of this.bots) this.game.scene.remove(b.group);
+    for (const b of this.bots) { this.game.scene.remove(b.group); disposeModel(b.group); }
     this.bots = [];
     const loadouts = ['ak', 'm4', 'ak', 'awp', 'deagle', 'nova', 'ak', 'm4', 'nova', 'ak'];
     const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
     for (let i = 0; i < count; i++) {
-      const bot = new Bot(names[i % names.length], loadouts[i % loadouts.length], this);
+      const ally = i < allies;
+      const bot = new Bot(names[i % names.length], loadouts[(ally ? i : i - allies) % loadouts.length], this, ally ? 'ct' : 't');
       this.game.scene.add(bot.group);
-      this.respawn(bot, true);
+      this.respawn(bot, true, allies > 0);
       this.bots.push(bot);
     }
   }
 
-  respawn(bot, initial = false) {
-    const game = this.game;
-    // farthest spawn from player without LOS
-    const spawns = [...game.world.spawns].sort((a, b) =>
-      b.distanceTo(game.player.pos) - a.distanceTo(game.player.pos));
-    let pick = spawns[0];
-    for (const s of spawns.slice(0, 8)) {
-      const taken = this.bots.some(o => o !== bot && o.alive && o.pos.distanceTo(s) < 80);
-      if (!taken && !game.world.losClear(
-        { x: s.x, y: s.y, z: s.z },
-        { x: game.player.pos.x, y: game.player.pos.y, z: game.player.pos.z }, 60)) { pick = s; break; }
-    }
+  // At the start of a team battle each side lines up at its own end of the map; otherwise a bot
+  // comes back far from its foes and out of their sight.
+  respawn(bot, initial = false, lineUp = false) {
+    const game = this.game, foes = game.foesOf(bot.team).filter(f => f.alive || f.isMe);
+    const others = this.bots.filter(o => o !== bot && o.alive).concat(game.me);
+    const free = (s) => !others.some(o => o.pos.distanceTo(s) < 80);
+    const gap = (s) => Math.min(...foes.map(f => f.pos.distanceTo(s)));
+    const side = (s) => (bot.team === 'ct' ? -s.z : s.z) - Math.abs(s.x) * 0.1;
+    const spawns = [...game.world.spawns].sort(lineUp ? (a, b) => side(b) - side(a) : (a, b) => gap(b) - gap(a));
+    const pick = spawns.slice(0, 8).find(s => free(s) && (lineUp || !foes.some(f => game.world.losClear(s, f.pos, 60)))) ?? spawns.find(free) ?? spawns[0];
     bot.pos.copy(pick);
     bot.vel.set(0, 0, 0);
     bot.hp = 100;
     bot.alive = true;
     bot.state = 'patrol';
     bot.path = null;
+    bot.target = bot.lastFoe = null;
+    bot.stuckT = bot.detourT = 0;
     bot.deadT = 0;
     bot.yaw = bot.targetYaw = Math.random() * Math.PI * 2;
     bot.group.visible = true;
     bot.group.rotation.set(0, bot.yaw, 0);
     bot.group.position.copy(bot.pos);
     if (!initial) bot.hitFlash = 0;
-    for (const [mesh] of bot.hitParts) mesh.material.emissive?.setRGB(0, 0, 0);
+    bot.model.flash(0, 0, 0);
   }
 
   update(dt) {
     for (const b of this.bots) b.update(dt);
   }
 
-  alivePartMeshes() {
+  // What the player can shoot; teammates only when asked for.
+  alivePartMeshes(allies = false) {
     const out = [];
     for (const b of this.bots) {
-      if (!b.alive) continue;
+      if (!b.alive || (b.team === 'ct' && !allies)) continue;
       for (const [mesh] of b.hitParts) out.push(mesh);
     }
     return out;
   }
 
-  applyDamage(bot, dmg, part, weaponId) {
+  // Returns true if it killed the bot.
+  applyDamage(bot, dmg, attacker = this.game.me) {
     if (!bot.alive) return false;
     bot.hp -= dmg;
     bot.hitFlash = 0.18;
-    // getting shot reveals the player
-    bot.lastSeenPos.copy(this.game.player.pos);
+    // getting shot reveals the shooter
+    bot.lastSeenPos.copy(attacker.pos);
     bot.lastSeenT = this.game.time;
-    if (bot.state === 'patrol') { bot.state = 'hunt'; bot.path = null; }
+    if (bot.state === 'patrol') { bot.state = 'hunt'; bot.path = null; bot.lastFoe = attacker; }
     if (bot.hp <= 0) {
       bot.alive = false;
       bot.deaths++;

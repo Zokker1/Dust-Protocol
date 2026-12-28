@@ -7,135 +7,28 @@
 //   - Two outer alleys along the west/east perimeter.
 import * as THREE from 'three';
 import { rayAABB } from './utils.js';
+import { merge, projectUVs } from './geo.js';
+import { makeTextures, makeSky } from './textures.js';
+import { makeWorldMaterials, bakeGroundShade, setLampPower } from './surfaces.js';
+import { TILES, barrelGeometry, buildDecor, containerGeometry, crateGeometry } from './decor.js';
 
 const T = 32;          // wall thickness
 const WALL_H = 256;
 const PERIM_H = 320;
 
-function canvasTex(size, draw) {
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  draw(c.getContext('2d'), size);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
-
-function noise(g, s, n, alpha, light = true, dark = true) {
-  for (let i = 0; i < n; i++) {
-    const w = 1 + Math.random() * 3;
-    g.fillStyle = (dark && (!light || Math.random() < 0.5)) ? `rgba(40,30,15,${alpha})` : `rgba(255,250,235,${alpha})`;
-    g.fillRect(Math.random() * s, Math.random() * s, w, w);
-  }
-}
-
-function makeTextures() {
-  const plaster = canvasTex(256, (g, s) => {
-    g.fillStyle = '#c9b289'; g.fillRect(0, 0, s, s);
-    noise(g, s, 2600, 0.05);
-    for (let i = 0; i < 9; i++) { // weathering streaks
-      g.fillStyle = `rgba(120,95,55,${0.04 + Math.random() * 0.04})`;
-      const x = Math.random() * s;
-      g.fillRect(x, 0, 2 + Math.random() * 9, s);
-    }
-    for (let i = 0; i < 5; i++) {
-      g.fillStyle = 'rgba(90,70,40,0.06)';
-      g.fillRect(0, Math.random() * s, s, 1 + Math.random() * 2);
-    }
-  });
-  const plasterDark = canvasTex(256, (g, s) => {
-    g.fillStyle = '#97876c'; g.fillRect(0, 0, s, s);
-    noise(g, s, 3000, 0.06);
-    for (let i = 0; i < 8; i++) {
-      g.fillStyle = 'rgba(30,25,15,0.07)';
-      g.fillRect(Math.random() * s, 0, 3 + Math.random() * 10, s);
-    }
-  });
-  const sand = canvasTex(256, (g, s) => {
-    g.fillStyle = '#c0a474'; g.fillRect(0, 0, s, s);
-    noise(g, s, 4200, 0.05);
-    for (let i = 0; i < 26; i++) {
-      g.fillStyle = `rgba(${100 + Math.random() * 60 | 0},${80 + Math.random() * 50 | 0},40,0.05)`;
-      g.beginPath();
-      g.ellipse(Math.random() * s, Math.random() * s, 12 + Math.random() * 42, 8 + Math.random() * 26, Math.random() * 3, 0, 7);
-      g.fill();
-    }
-    for (let i = 0; i < 200; i++) { // pebbles
-      g.fillStyle = `rgba(70,58,35,${0.12 + Math.random() * 0.2})`;
-      g.fillRect(Math.random() * s, Math.random() * s, 2, 2);
-    }
-  });
-  const crate = canvasTex(256, (g, s) => {
-    g.fillStyle = '#a8803f'; g.fillRect(0, 0, s, s);
-    for (let p = 0; p < 4; p++) { // planks
-      const y = p * s / 4;
-      g.fillStyle = `rgba(${140 + Math.random() * 30 | 0},${100 + Math.random() * 25 | 0},50,0.35)`;
-      g.fillRect(0, y + 2, s, s / 4 - 4);
-      g.fillStyle = 'rgba(50,32,10,0.55)';
-      g.fillRect(0, y, s, 3);
-      for (let i = 0; i < 24; i++) { // grain
-        g.fillStyle = 'rgba(70,45,15,0.18)';
-        g.fillRect(Math.random() * s, y + 4 + Math.random() * (s / 4 - 8), 14 + Math.random() * 40, 1.5);
-      }
-    }
-    g.strokeStyle = '#6f5220'; g.lineWidth = 18; g.strokeRect(0, 0, s, s); // frame
-    g.strokeStyle = 'rgba(35,22,5,0.5)'; g.lineWidth = 3; g.strokeRect(11, 11, s - 22, s - 22);
-    g.fillStyle = 'rgba(45,30,10,0.6)';
-    g.font = 'bold 30px Arial'; g.textAlign = 'center';
-    g.fillText('SUPPLY CO.', s / 2, s / 2 + 10);
-    g.fillStyle = '#3a2a10';
-    for (const [x, y] of [[14, 14], [s - 14, 14], [14, s - 14], [s - 14, s - 14]]) {
-      g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
-    }
-  });
-  const metal = canvasTex(128, (g, s) => {
-    g.fillStyle = '#787e80'; g.fillRect(0, 0, s, s);
-    noise(g, s, 900, 0.07);
-    for (let i = 0; i < 14; i++) {
-      g.strokeStyle = `rgba(255,255,255,${0.04 + Math.random() * 0.05})`;
-      g.beginPath();
-      const y = Math.random() * s;
-      g.moveTo(0, y); g.lineTo(s, y + (Math.random() - 0.5) * 14);
-      g.stroke();
-    }
-  });
-  return { plaster, plasterDark, sand, crate, metal };
-}
-
-// Scale BoxGeometry UVs so a texture tiles every `t` units regardless of box size.
-function scaleBoxUVs(geo, w, h, d, t) {
-  const uv = geo.attributes.uv;
-  const scales = [[d / t, h / t], [d / t, h / t], [w / t, d / t], [w / t, d / t], [w / t, h / t], [w / t, h / t]];
-  for (let i = 0; i < uv.count; i++) {
-    const [su, sv] = scales[i >> 2];
-    uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
-  }
-  uv.needsUpdate = true;
-}
-
-export function buildWorld(scene, renderer) {
+export function buildWorld(scene) {
   const tex = makeTextures();
-  const mats = {
-    plaster: new THREE.MeshStandardMaterial({ map: tex.plaster, roughness: 0.96, metalness: 0 }),
-    plasterDark: new THREE.MeshStandardMaterial({ map: tex.plasterDark, roughness: 0.97, metalness: 0 }),
-    sand: new THREE.MeshStandardMaterial({ map: tex.sand, roughness: 1, metalness: 0 }),
-    crate: new THREE.MeshStandardMaterial({ map: tex.crate, roughness: 0.85, metalness: 0 }),
-    metal: new THREE.MeshStandardMaterial({ map: tex.metal, roughness: 0.55, metalness: 0.45 }),
-  };
+  const mats = makeWorldMaterials(tex);
 
   const colliders = [];
   const shootables = [];
   const radarRects = [];
+  const walls = [], crates = []; // for the decorations
   const group = new THREE.Group();
   scene.add(group);
 
-  function addBox(matName, x1, z1, x2, z2, y0, y1, texSize = 160) {
-    const w = x2 - x1, d = z2 - z1, h = y1 - y0;
-    const geo = new THREE.BoxGeometry(w, h, d);
-    scaleBoxUVs(geo, w, h, d, texSize);
-    const m = new THREE.Mesh(geo, mats[matName]);
+  function addSolid(geo, mat, x1, z1, x2, z2, y0, y1) {
+    const m = new THREE.Mesh(geo, mat);
     m.position.set((x1 + x2) / 2, (y0 + y1) / 2, (z1 + z2) / 2);
     m.castShadow = true;
     m.receiveShadow = true;
@@ -146,11 +39,21 @@ export function buildWorld(scene, renderer) {
     if (y0 < 70 && y1 > 40) radarRects.push({ x1, z1, x2, z2 });
     return m;
   }
+  function addBox(matName, x1, z1, x2, z2, y0, y1) {
+    const cx = (x1 + x2) / 2, cy = (y0 + y1) / 2, cz = (z1 + z2) / 2;
+    // Textures follow world coordinates, so they run on seamlessly from box to box.
+    const geo = projectUVs(new THREE.BoxGeometry(x2 - x1, y1 - y0, z2 - z1).translate(cx, cy, cz), TILES[matName] ?? 256).translate(-cx, -cy, -cz);
+    if (matName === 'plaster' && y0 === 0) walls.push({ x1, z1, x2, z2, h: y1 });
+    return addSolid(geo, mats[matName], x1, z1, x2, z2, y0, y1);
+  }
   const wall = (x1, z1, x2, z2, h = WALL_H, mat = 'plaster') => addBox(mat, x1, z1, x2, z2, 0, h);
-  const crate = (cx, cz, s = 56, y0 = 0) => addBox('crate', cx - s / 2, cz - s / 2, cx + s / 2, cz + s / 2, y0, y0 + s, s);
+  const crate = (x, z, s = 56, y = 0) => {
+    crates.push({ x, y, z, s });
+    return addSolid(crateGeometry(s), mats.wood, x - s / 2, z - s / 2, x + s / 2, z + s / 2, y, y + s);
+  };
 
   // ---- floor ----
-  addBox('sand', -1632, -1232, 1632, 1232, -32, 0, 128);
+  addBox('sand', -1632, -1232, 1632, 1232, -32, 0);
 
   // ---- perimeter ----
   wall(-1632, -1232, 1632, -1200, PERIM_H); // N
@@ -162,8 +65,8 @@ export function buildWorld(scene, renderer) {
   wall(-1400, -650, -1050, 650);                       // W1 (west of tunnel)
   wall(-800, -650, -450, 220);                         // W2a (east of tunnel, north of passage)
   wall(-800, 340, -450, 650);                          // W2b (south of passage)
-  addBox('plasterDark', -1080, -650, -770, 650, 128, 176); // tunnel roof
-  addBox('plasterDark', -800, 220, -450, 340, 128, 176);   // passage roof (tunnel -> mid)
+  addBox('stone', -1080, -650, -770, 650, 128, 176); // tunnel roof
+  addBox('stone', -800, 220, -450, 340, 128, 176);   // passage roof (tunnel -> mid)
   crate(-980, 100);
 
   // ---- east block: A courtyard ----
@@ -175,22 +78,22 @@ export function buildWorld(scene, renderer) {
   wall(450, 80, 482, 650);      // W wall, south of door
   wall(1368, -650, 1400, 650);  // E wall
   // gate lintels
-  addBox('plasterDark', 700, -650, 900, -618, 160, WALL_H);
-  addBox('plasterDark', 900, 618, 1100, 650, 160, WALL_H);
-  addBox('plasterDark', 450, -80, 482, 80, 160, WALL_H);
+  addBox('stone', 700, -650, 900, -618, 160, WALL_H);
+  addBox('stone', 900, 618, 1100, 650, 160, WALL_H);
+  addBox('stone', 450, -80, 482, 80, 160, WALL_H);
   // platform + steps (site A heaven)
-  addBox('plasterDark', 1100, -180, 1368, 180, 0, 64);
-  addBox('plasterDark', 1068, -100, 1100, 100, 0, 48);
-  addBox('plasterDark', 1036, -100, 1068, 100, 0, 32);
-  addBox('plasterDark', 1004, -100, 1036, 100, 0, 16);
+  addBox('stone', 1100, -180, 1368, 180, 0, 64);
+  addBox('stone', 1068, -100, 1100, 100, 0, 48);
+  addBox('stone', 1036, -100, 1068, 100, 0, 32);
+  addBox('stone', 1004, -100, 1036, 100, 0, 16);
   crate(600, -400); crate(584, -416, 56, 56);
   crate(1250, 430, 72);
 
   // ---- mid ----
   wall(-450, -16, -90, 16);  // mid doors wall, west segment
   wall(90, -16, 450, 16);    // east segment
-  addBox('plasterDark', -90, -16, 90, 16, 160, WALL_H); // door lintel
-  addBox('plasterDark', -220, -348, 220, -316, 0, 48);  // low cover wall
+  addBox('stone', -90, -16, 90, 16, 160, WALL_H); // door lintel
+  addBox('stone', -220, -348, 220, -316, 0, 48);  // low cover wall
   crate(380, -560);
 
   // ---- plazas ----
@@ -202,40 +105,9 @@ export function buildWorld(scene, renderer) {
   crate(1000, 950); crate(1016, 934, 56, 56);
 
   // ---- barrels ----
-  for (const [bx, bz] of [[380, -460], [-380, 540], [700, -80]]) {
-    const geo = new THREE.CylinderGeometry(22, 22, 48, 14);
-    const m = new THREE.Mesh(geo, mats.metal);
-    m.position.set(bx, 24, bz);
-    m.castShadow = m.receiveShadow = true;
-    m.userData.static = true;
-    group.add(m);
-    shootables.push(m);
-    colliders.push({ minX: bx - 22, minY: 0, minZ: bz - 22, maxX: bx + 22, maxY: 48, maxZ: bz + 22 });
-    radarRects.push({ x1: bx - 22, z1: bz - 22, x2: bx + 22, z2: bz + 22 });
+  for (const [bx, bz, color] of [[380, -460, 0x3a9be0], [-380, 540, 0xf2603c], [700, -80, 0x62bb4c]]) {
+    addSolid(barrelGeometry(22, 48, color), mats.painted, bx - 22, bz - 22, bx + 22, bz + 22, 0, 48);
   }
-
-  // ---- site letters painted on the ground ----
-  function siteMark(letter, x, z) {
-    const c = document.createElement('canvas');
-    c.width = c.height = 256;
-    const g = c.getContext('2d');
-    g.strokeStyle = 'rgba(214,176,80,0.9)'; g.lineWidth = 10;
-    g.strokeRect(18, 18, 220, 220);
-    g.fillStyle = 'rgba(214,176,80,0.9)';
-    g.font = 'bold 170px Arial'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText(letter, 128, 140);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    const m = new THREE.Mesh(
-      new THREE.PlaneGeometry(150, 150),
-      new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity: 0.55, depthWrite: false })
-    );
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(x, 0.8, z);
-    group.add(m);
-  }
-  siteMark('A', 925, -200);
-  siteMark('B', -925, -300);
 
   // ===== Expansion: two-storey "outpost" in the south plaza =====
   // Ground floor = two rooms joined by a doorway; an open staircase in the SE
@@ -262,14 +134,14 @@ export function buildWorld(scene, renderer) {
     // (east of the door is left open — that's where the staircase reaches the slab)
 
     // ---- upper floor slab (open stair well in the SE corner) ----
-    addBox('plasterDark', BX1, BZ1, BX2, 845, slab0, slab1, 160);   // north half (full width)
-    addBox('plasterDark', BX1, 845, 140, BZ2, slab0, slab1, 160);   // south-west half
+    addBox('stone', BX1, BZ1, BX2, 845, slab0, slab1);   // north half (full width)
+    addBox('stone', BX1, 845, 140, BZ2, slab0, slab1);   // south-west half
 
     // ---- staircase: climbs from the south (low) up to the north (slab) ----
     const STEPS = 12, sx1 = 160, sx2 = 320, zBot = 1034, run = 192, rise = UP / STEPS;
     for (let k = 0; k < STEPS; k++) {
       const zf = zBot - k * (run / STEPS);
-      addBox('plasterDark', sx1, zf - run / STEPS, sx2, zf, 0, (k + 1) * rise, 64);
+      addBox('stone', sx1, zf - run / STEPS, sx2, zf, 0, (k + 1) * rise);
     }
 
     // ---- balcony parapet around the slab edge, with firing gaps ----
@@ -305,26 +177,25 @@ export function buildWorld(scene, renderer) {
   const variantGroup = new THREE.Group();
   group.add(variantGroup);
   variantGroup.visible = false;
-  function addVariantBox(matName, x1, z1, x2, z2, y0, y1, texSize = 160) {
-    const w = x2 - x1, d = z2 - z1, h = y1 - y0;
-    const geo = new THREE.BoxGeometry(w, h, d);
-    scaleBoxUVs(geo, w, h, d, texSize);
-    const m = new THREE.Mesh(geo, mats[matName]);
-    m.position.set((x1 + x2) / 2, (y0 + y1) / 2, (z1 + z2) / 2);
-    m.castShadow = m.receiveShadow = true;
-    m.userData.static = true;
-    variantGroup.add(m);
-    variantShootables.push(m);
-    variantColliders.push({ minX: x1, minY: y0, minZ: z1, maxX: x2, maxY: y1, maxZ: z2 });
-  }
   // Container cluster in the open plazas / mid (mirrors server.mjs VARIANT_BLOCKERS).
   const CONTAINERS = [
     [380, -1030, 520, -770], [-520, -830, -380, -570],
     [620, -460, 900, -340], [-900, -360, -620, -240],
     [130, 290, 410, 410], [-410, 240, -130, 360],
   ];
-  for (const [x1, z1, x2, z2] of CONTAINERS) addVariantBox('metal', x1, z1, x2, z2, 0, 112, 110);
+  const CONTAINER_H = 112, PAINTS = [0xf25240, 0x2d9fd6, 0x5fbf4c, 0xffb330, 0xe85f9a, 0x4a7fe0];
+  CONTAINERS.forEach(([x1, z1, x2, z2], i) => {
+    const m = new THREE.Mesh(containerGeometry(x2 - x1, CONTAINER_H, z2 - z1, PAINTS[i]), mats.painted);
+    m.position.set((x1 + x2) / 2, CONTAINER_H / 2, (z1 + z2) / 2);
+    m.castShadow = m.receiveShadow = true;
+    m.userData.static = true;
+    variantGroup.add(m);
+    variantShootables.push(m);
+    variantColliders.push({ minX: x1, minY: 0, minZ: z1, maxX: x2, maxY: CONTAINER_H, maxZ: z2 });
+  });
+  const variantRadarRects = CONTAINERS.map(([x1, z1, x2, z2]) => ({ x1, z1, x2, z2 }));
   let variantOn = false;
+  let onLayoutChange = null; // set by the HUD so the radar follows the layout
   function setMapVariant(on) {
     on = !!on;
     if (on === variantOn) return;
@@ -333,58 +204,60 @@ export function buildWorld(scene, renderer) {
     if (on) {
       for (const c of variantColliders) colliders.push(c);
       for (const s of variantShootables) shootables.push(s);
+      for (const r of variantRadarRects) radarRects.push(r);
     } else {
       for (const c of variantColliders) { const i = colliders.indexOf(c); if (i >= 0) colliders.splice(i, 1); }
       for (const s of variantShootables) { const i = shootables.indexOf(s); if (i >= 0) shootables.splice(i, 1); }
+      for (const r of variantRadarRects) { const i = radarRects.indexOf(r); if (i >= 0) radarRects.splice(i, 1); }
     }
+    linkWaypoints();
+    bakeGroundShade(colliders);
+    onLayoutChange?.();
   }
 
   // ---- sky, sun, moon, lights, fog (daylight + zombie moods) ----
-  const dayTex = canvasTex(512, (g, s) => {
-    const gr = g.createLinearGradient(0, 0, 0, s);
-    gr.addColorStop(0, '#4f86c0');
-    gr.addColorStop(0.45, '#8fb4d6');
-    gr.addColorStop(0.72, '#d9cda9');
-    gr.addColorStop(1, '#e4d6b0');
-    g.fillStyle = gr; g.fillRect(0, 0, s, s);
+  const sunDir = new THREE.Vector3(1700, 1950, 1050);
+  const moonDir = new THREE.Vector3(-2600, 1500, -4200);
+  const dayTex = makeSky({
+    bands: ['#1f86d6', '#3aa5e6', '#63c3ee', '#9adcf0'], horizon: '#fdeec6', ground: '#e8bd82',
+    cloud: ['#fffaf0', '#c3cdec', '#ffffff'], hills: ['#d8b3c4', '#e0a98f', '#d9955f'],
   });
-  const nightTex = canvasTex(512, (g, s) => { // dusk / blue-hour sky (dim, not black)
-    const gr = g.createLinearGradient(0, 0, 0, s);
-    gr.addColorStop(0, '#1c2c44');   // deep dusk blue overhead
-    gr.addColorStop(0.5, '#34465e'); // twilight blue-grey
-    gr.addColorStop(0.8, '#5b5f6b'); // hazy band
-    gr.addColorStop(1, '#7a6f63');   // warm dusk glow on the horizon
-    g.fillStyle = gr; g.fillRect(0, 0, s, s);
-    for (let i = 0; i < 130; i++) {  // a few faint early stars up high
-      g.fillStyle = `rgba(212,224,240,${0.1 + Math.random() * 0.28})`;
-      g.fillRect(Math.random() * s, Math.random() * s * 0.45, 1, 1);
-    }
+  const nightTex = makeSky({ // dusk, not black
+    bands: ['#1b1b4b', '#2f2a6b', '#573a86', '#8f4f8f'], horizon: '#e08a7c', ground: '#4a3a5c', stars: 420, seed: 5,
+    cloud: ['#7d62a8', '#40336f', '#b984b4'], hills: ['#6a4687', '#4d3673', '#37295c'],
   });
-  for (const t of [dayTex, nightTex]) t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
   const skyMat = new THREE.MeshBasicMaterial({ map: dayTex, side: THREE.BackSide, fog: false });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(14000, 24, 18), skyMat);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(14000, 48, 32), skyMat);
   scene.add(sky);
 
-  function glowSprite(stops, scale) {
+  function skySprite(scale, draw) {
     const cv = document.createElement('canvas');
-    cv.width = cv.height = 128;
+    cv.width = cv.height = 512;
     const g = cv.getContext('2d');
-    const gr = g.createRadialGradient(64, 64, 2, 64, 64, 64);
-    for (const [o, c] of stops) gr.addColorStop(o, c);
-    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
-    const tex = new THREE.CanvasTexture(cv);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, fog: false, depthWrite: false }));
+    g.translate(256, 256);
+    draw(g, (x, y, r, color) => { g.fillStyle = color; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
+    const map = new THREE.CanvasTexture(cv);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, fog: false, depthWrite: false }));
     sp.scale.set(scale, scale, 1);
     return sp;
   }
 
-  const sunDir = new THREE.Vector3(1400, 2400, 900);
-  const moonDir = new THREE.Vector3(-2600, 1500, -4200);
-  const sun = glowSprite([[0, 'rgba(255,252,230,1)'], [0.25, 'rgba(255,238,180,0.85)'], [1, 'rgba(255,238,180,0)']], 2600);
+  const sun = skySprite(3400, (g, disc) => {
+    g.fillStyle = 'rgba(255,241,176,0.85)';
+    for (let i = 0; i < 14; i++) { // rays, long and short by turns
+      const a = i / 14 * Math.PI * 2, far = i % 2 ? 176 : 228;
+      g.beginPath(); g.moveTo(Math.cos(a - 0.1) * 134, Math.sin(a - 0.1) * 134); g.lineTo(Math.cos(a) * far, Math.sin(a) * far); g.lineTo(Math.cos(a + 0.1) * 134, Math.sin(a + 0.1) * 134); g.fill();
+    }
+    disc(0, 0, 118, '#ffe27a'); disc(0, 0, 100, '#fff3b8'); disc(-14, -16, 74, '#fffbe4');
+  });
   sun.position.copy(sunDir).normalize().multiplyScalar(12500);
   scene.add(sun);
-  const moon = glowSprite([[0, 'rgba(226,234,216,1)'], [0.35, 'rgba(150,170,150,0.7)'], [1, 'rgba(80,110,95,0)']], 1700);
+  const moon = skySprite(3000, (g, disc) => {
+    disc(0, 0, 210, 'rgba(255,226,190,0.10)'); disc(0, 0, 168, 'rgba(255,226,190,0.14)');
+    disc(0, 0, 128, '#ffe9c4'); disc(12, 12, 114, '#f3cfa6'); disc(-8, -8, 108, '#fff2d4');
+    for (const [x, y, r] of [[-44, -30, 24], [34, 18, 32], [-22, 50, 17], [46, -46, 13], [-70, 22, 11]]) { disc(x, y, r, '#e0b893'); disc(x + 3, y + 3, r * 0.8, '#eccaa4'); }
+  });
   moon.position.copy(moonDir).normalize().multiplyScalar(12500);
   moon.visible = false;
   scene.add(moon);
@@ -405,30 +278,33 @@ export function buildWorld(scene, renderer) {
   scene.add(dl.target);
   scene.fog = new THREE.Fog(0xd8cba6, 3200, 13000);
 
-  // Red emergency lights — dark by default, flickering only in zombie mood.
+  // Red emergency lights on the walls — off by day, flickering only in zombie mood.
   const fxLights = [];
-  for (const [fx, fy, fz] of [
-    [925, 210, -200], [-925, 210, -300], [0, 210, 80], [-1000, 210, 780], [1000, 210, -780],
-    [0, 236, 950],                    // outpost balcony
-    [-150, 120, 710], [170, 120, 950], // outpost ground rooms (under the slab)
+  const beaconMat = new THREE.MeshBasicMaterial({ color: 0x4a1510 });
+  const beacons = [];
+  for (const [x, y, z, nx, nz] of [ // position, and the way the wall faces
+    [1368, 196, -120, -1, 0], [-1600, 196, -300, 1, 0], [450, 196, 60, -1, 0], [-1250, 196, 650, 0, 1],
+    [1000, 196, -650, 0, -1], [0, 204, 1030, 0, 0], [-336, 150, 690, 1, 0], [336, 150, 900, -1, 0],
   ]) {
+    beacons.push(new THREE.SphereGeometry(5, 14, 8).translate(x + nx * 4, y, z + nz * 4));
     const pl = new THREE.PointLight(0xff2a14, 0, 1300, 1.7);
-    pl.position.set(fx, fy, fz);
+    pl.position.set(x + nx * 14, y - 4, z + nz * 14);
     pl.visible = false;
     scene.add(pl);
-    fxLights.push({ light: pl, base: 4 + Math.random() * 2.5, phase: Math.random() * 6.28, speed: 7 + Math.random() * 6 });
+    fxLights.push({ light: pl, base: 2200 + Math.random() * 900, phase: Math.random() * 6.28, speed: 2.2 + Math.random() * 1.6 });
   }
+  group.add(new THREE.Mesh(merge(beacons), beaconMat));
 
   const MOODS = {
-    day: {
-      hemiSky: 0xcfe2f3, hemiGround: 0x9a7f54, hemiInt: 0.85,
-      dlColor: 0xffeccb, dlInt: 2.1, dlPos: sunDir,
-      fog: 0xd8cba6, near: 3200, far: 13000, exposure: 1.05,
+    day: { // warm sun, cool violet shadows
+      hemiSky: 0xbcb8f0, hemiGround: 0xe0a898, hemiInt: 1.95,
+      dlColor: 0xffedc2, dlInt: 2.35, dlPos: sunDir,
+      fog: 0xf6dcb4, near: 1500, far: 9500, lamps: 1.1,
     },
-    zombie: {
-      hemiSky: 0x6d8196, hemiGround: 0x3d463f, hemiInt: 0.95,
-      dlColor: 0xc2ccde, dlInt: 1.6, dlPos: moonDir,
-      fog: 0x3c4654, near: 2900, far: 10000, exposure: 1.06,
+    zombie: { // teal moonlight under a purple dusk
+      hemiSky: 0x8f90e6, hemiGround: 0x8a68a0, hemiInt: 2.4,
+      dlColor: 0x9fd8e8, dlInt: 1.5, dlPos: moonDir,
+      fog: 0x6a4a80, near: 900, far: 6500, lamps: 1.7,
     },
   };
   let mood = 'day';
@@ -445,22 +321,26 @@ export function buildWorld(scene, renderer) {
     scene.fog.color.setHex(c.fog);
     scene.fog.near = c.near;
     scene.fog.far = c.far;
+    setLampPower(c.lamps);
     skyMat.map = mood === 'zombie' ? nightTex : dayTex;
     skyMat.needsUpdate = true;
     sun.visible = mood !== 'zombie';
     moon.visible = mood === 'zombie';
     for (const f of fxLights) { f.light.visible = mood === 'zombie'; if (mood !== 'zombie') f.light.intensity = 0; }
-    if (renderer) renderer.toneMappingExposure = c.exposure;
+    beaconMat.color.setHex(mood === 'zombie' ? 0xff4a30 : 0x4a1510);
   }
   function updateMood(dt) {
     if (mood !== 'zombie') return;
     moodT += dt;
     for (const f of fxLights) {
       const flick = 0.55 + 0.45 * Math.sin(moodT * f.speed + f.phase);
-      const dip = Math.random() < 0.05 ? 0.25 : 1;
-      f.light.intensity = f.base * Math.max(0.1, flick) * dip;
+      f.light.intensity = f.base * Math.max(0.1, flick);
     }
   }
+
+  buildDecor(group, mats, walls, crates);
+  bakeGroundShade(colliders);
+  setMood('day');
 
   // ---- spawns (feet positions) ----
   const spawns = [
@@ -483,6 +363,12 @@ export function buildWorld(scene, renderer) {
     [1234, 64, 0],                                            // 28 platform
     [330, 0, -330], [-330, 0, -330],                          // 29-30 around mid low wall
     [-860, 0, 280],                                           // 31 tunnel-side passage mouth
+    [500, 0, 48], [415, 0, 52], [500, 0, -48], [415, 0, -52], // 32-35 courtyard W door, both sides of the mid wall
+    [980, 0, 0],                                              // 36 foot of the platform steps
+    [-430, 0, 280], [-430, 0, 190], [-430, 0, 400],           // 37-39 passage mouth, around the container
+    [360, 0, -250], [360, 0, 230], [560, 0, 380], [560, 0, -250], // 40-43 mid / courtyard corners
+    [800, 0, -540], [580, 0, -540], [925, 0, -250],           // 44-46 courtyard N gate, around the container
+    [0, 0, 220], [560, 0, 200],                               // 47-48
   ].map(p => ({ pos: new THREE.Vector3(p[0], p[1], p[2]), edges: [] }));
 
   function raycast(ox, oy, oz, dx, dy, dz, maxT) {
@@ -502,29 +388,57 @@ export function buildWorld(scene, renderer) {
     return !raycast(ax, ay, az, dx / len, dy / len, dz / len, len - 1);
   }
 
-  for (let i = 0; i < wp.length; i++) {
-    for (let j = i + 1; j < wp.length; j++) {
-      const d = wp[i].pos.distanceTo(wp[j].pos);
-      if (d <= 1000 && losClear(wp[i].pos, wp[j].pos)) {
-        wp[i].edges.push(j);
-        wp[j].edges.push(i);
+  // Can a body (not just a sight line) walk straight from a to b? Sweeps the 32u-wide
+  // hull along the segment, climbing steps of up to 18u like the movement code does.
+  const NAV_HW = 18, NAV_H = 72, NAV_STEP = 18, NAV_STRIDE = 8;
+  function hullBlocked(x, y, z) {
+    for (const b of colliders) {
+      if (x - NAV_HW < b.maxX && x + NAV_HW > b.minX && y < b.maxY && y + NAV_H > b.minY &&
+          z - NAV_HW < b.maxZ && z + NAV_HW > b.minZ) return b;
+    }
+    return null;
+  }
+  function walkClear(a, b) {
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / NAV_STRIDE));
+    let y = a.y + 0.1;
+    for (let i = 0; i <= n; i++) {
+      const x = a.x + dx * i / n, z = a.z + dz * i / n;
+      const hit = hullBlocked(x, y, z);
+      if (hit) {
+        if (hit.maxY - y > NAV_STEP) return false;
+        y = hit.maxY + 0.1;
+        if (hullBlocked(x, y, z)) return false;
+      } else {
+        while (y > 0.1 && !hullBlocked(x, Math.max(0.1, y - NAV_STEP), z)) y = Math.max(0.1, y - NAV_STEP);
+      }
+    }
+    return Math.abs(y - b.y) < NAV_STEP + 6;
+  }
+
+  // Rebuilt whenever the layout changes: containers cut some routes and open none.
+  function linkWaypoints() {
+    for (const w of wp) w.edges.length = 0;
+    for (let i = 0; i < wp.length; i++) {
+      for (let j = i + 1; j < wp.length; j++) {
+        if (wp[i].pos.distanceTo(wp[j].pos) > 1000) continue;
+        if (walkClear(wp[i].pos, wp[j].pos) && walkClear(wp[j].pos, wp[i].pos)) {
+          wp[i].edges.push(j);
+          wp[j].edges.push(i);
+        }
       }
     }
   }
+  linkWaypoints();
 
+  // Closest linked waypoint that can actually be walked to from `pos` (or, failing that, seen).
   function nearestWp(pos) {
-    let best = -1, bestD = Infinity;
-    for (let i = 0; i < wp.length; i++) {
-      const d = wp[i].pos.distanceTo(pos);
-      if (d < bestD && losClear(pos, wp[i].pos)) { bestD = d; best = i; }
-    }
-    if (best < 0) { // fallback: plain nearest
-      for (let i = 0; i < wp.length; i++) {
-        const d = wp[i].pos.distanceTo(pos);
-        if (d < bestD) { bestD = d; best = i; }
-      }
-    }
-    return best;
+    const byDist = wp.map((w, i) => ({ i, d: w.pos.distanceTo(pos) }))
+      .filter(o => wp[o.i].edges.length)
+      .sort((a, b) => a.d - b.d);
+    const near = byDist.slice(0, 12);
+    const pick = near.find(o => walkClear(pos, wp[o.i].pos)) ?? near.find(o => losClear(pos, wp[o.i].pos)) ?? byDist[0];
+    return pick ? pick.i : -1;
   }
 
   function navPath(fromPos, toPos) {
@@ -561,8 +475,9 @@ export function buildWorld(scene, renderer) {
   }
 
   return {
-    colliders, shootables, radarRects, spawns, waypoints: wp,
-    raycast, losClear, navPath, setMood, updateMood, setMapVariant,
+    colliders, shootables, radarRects, spawns, waypoints: wp, textures: tex, materials: mats,
+    raycast, losClear, walkClear, navPath, setMood, updateMood, setMapVariant,
+    set onLayoutChange(fn) { onLayoutChange = fn; },
     bounds: { x1: -1600, z1: -1200, x2: 1600, z2: 1200 },
   };
 }

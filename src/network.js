@@ -1,5 +1,8 @@
 // WebSocket client for online deathmatch.
 import * as THREE from 'three';
+import { DROPS } from './powerups.js';
+import { ZOMBIE_STYLE } from './characters.js';
+import { GOO } from './effects.js';
 
 export class NetworkClient {
   constructor(game) {
@@ -14,6 +17,7 @@ export class NetworkClient {
     this.onStatus = null;
     this.selfState = null;
     this.mode = 'deathmatch';
+    this.takenPickups = []; // ids of the map power-ups that are away right now
   }
 
   setStatus(text) {
@@ -88,6 +92,7 @@ export class NetworkClient {
           g.loot.syncAll(msg.loot || []);
           g.syncBarricades(msg.barricades || []);
         }
+        this.takenPickups = msg.pickupsTaken || [];
         if (msg.matchActive) g.timeLeft = msg.timeLeft;
         resolveJoin();
         break;
@@ -119,13 +124,15 @@ export class NetworkClient {
         this.rememberSelf(msg.players.find(p => p.id === this.id));
         if (g.online && this.selfState) g.applyServerPlayerState(this.selfState);
         g.remotes.syncAll(msg.players.filter(p => p.id !== this.id));
+        this.takenPickups = [];
+        g.pickups.syncTaken([]);
         if (this.mode === 'zombies') {
           g.zombies.syncAll(msg.zombies || []);
           g.zombieState = msg.zombieState || g.zombieState;
           g.updateZombieHud();
         }
         g.hud.centerMsg(this.mode === 'zombies' ? 'ZOMBIE CO-OP' : 'GO GO GO!', 2);
-        g.audio.play('go');
+        if (this.mode !== 'zombies') g.audio.play('go'); // the round has its own bell
         break;
       case 'match_end':
         g.endOnlineMatch(msg.board);
@@ -160,7 +167,8 @@ export class NetworkClient {
         const killer = g.remotes.get(msg.killerId);
         if (killer) killer.kills = msg.kills;
         const victim = g.remotes.get(msg.victimId);
-        if (victim) { victim.alive = false; victim.deadT = 0; }
+        if (victim) { victim.alive = false; victim.deadT = 0; g.audio.play('death', victim.pos); }
+        if (meKiller) g.celebrateKill(msg.victimName, victim?.pos, msg.hs);
         break;
       }
       case 'damage':
@@ -232,24 +240,31 @@ export class NetworkClient {
         break;
       case 'zombie_kill': {
         const meKiller = msg.killerId === this.id;
-        g.zombies.remove(msg.id);
+        const z = g.zombies.get(msg.id), nuked = msg.weapon === 'nuke';
+        if (z) {
+          g.effects.poof(z.pos, GOO, ZOMBIE_STYLE[z.type]?.scale ?? 1);
+          if (!nuked) g.audio.play('poof', z.pos);
+        }
         if (meKiller) {
           g.score = msg.kills;
-          g.audio.play('kill');
+          g.celebrateKill(msg.name, z?.pos);
         }
-        g.hud.addKill(msg.killerName, 'ak', msg.name || 'Zombie', false, meKiller);
+        g.zombies.remove(msg.id);
+        if (!nuked) g.hud.addKill(msg.killerName, msg.weapon || 'fall', msg.name || 'Zombie', false, meKiller);
         g.zombieState = msg.zombieState || g.zombieState;
         g.updateZombieHud();
         break;
       }
       case 'zombie_attack':
         g.zombies.flash(msg.id);
+        g.zombies.voice(msg.id, 'zombie_attack');
         break;
       case 'zombie_round_start':
         g.zombieState = msg.zombieState || g.zombieState;
         g.remotes.syncAll((msg.players || []).filter(p => p.id !== this.id));
         g.updateZombieHud();
         g.hud.centerMsg(`ROUND ${g.zombieState.round}`, 2);
+        g.audio.play('zombie_round');
         g.arsenal.refillAll();
         g.refillNades();
         g.hud.refreshAmmo();
@@ -289,11 +304,18 @@ export class NetworkClient {
       case 'loot_taken':
         g.loot.remove(msg.id);
         break;
-      case 'loot_grant':
-        g.arsenal.refillAll();
-        g.hud.refreshAmmo();
-        g.audio.play('magin');
-        g.hud.centerMsg('+ AMMO', 1);
+      case 'power': // something was picked up, by you or for the whole squad
+        g.takePower(msg.kind, msg.dur);
+        if (msg.hp != null) { g.hp = msg.hp; g.hud.setHealth(g.hp); }
+        if (msg.armor != null) { g.armor = msg.armor; g.hud.setArmor(g.armor); }
+        if (DROPS[msg.kind]?.squad) g.hud.banner(DROPS[msg.kind].label);
+        if (msg.kind === 'nuke') { g.effects.explosion(g.player.pos.clone().addScaledVector(g.player.lookDir().setY(0), 320), 2); g.audio.play('explosion'); }
+        break;
+      case 'pickup_taken':
+        g.pickups.setReady(msg.id, false);
+        break;
+      case 'pickup_back':
+        g.pickups.setReady(msg.id, true);
         break;
       case 'barricade_hp':
         g.setBarricadeHp(msg.id, msg.hp);
@@ -337,6 +359,7 @@ export class NetworkClient {
       alive: this.game.state !== 'dead',
       weapon: this.game.arsenal.def?.id ?? 'ak',
       ping: this.ping,
+      duck: p.ducked,
     });
   }
 
@@ -350,16 +373,17 @@ export class NetworkClient {
     });
   }
 
-  sendHit(targetId, dmg, part, armorPen) {
-    this.send({ t: 'hit', targetId, dmg, part, armorPen });
+  // Hits only say what was struck. The server derives the damage from the shot it belongs to.
+  sendHit(targetId, part) {
+    this.send({ t: 'hit', targetId, part });
   }
 
-  sendMelee(targetId, dmg, part) {
-    this.send({ t: 'melee', targetId, dmg, part });
+  sendZombieHit(targetId, part) {
+    this.send({ t: 'zombie_hit', targetId, part });
   }
 
-  sendZombieHit(targetId, dmg, part) {
-    this.send({ t: 'zombie_hit', targetId, dmg, part });
+  sendMelee(targetId, part, heavy) {
+    this.send({ t: 'melee', targetId, part, heavy });
   }
 
   update(dt) {

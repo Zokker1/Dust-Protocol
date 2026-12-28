@@ -1,6 +1,10 @@
-// Floor loot — server-spawned ammo crates that the player walks over to resupply.
+// Floor loot — what zombies drop: ammo crates, first aid, and power-ups for the whole squad.
 // The server owns them (spawn/expire/grant); the client renders + auto-grabs on touch.
 import * as THREE from 'three';
+import { gunMaterials } from './gunModels.js';
+import { supplyCrate } from './props.js';
+import { powerToken } from './pickups.js';
+import { DROPS } from './powerups.js';
 
 const PICKUP_RADIUS = 72;
 
@@ -8,17 +12,24 @@ export class LootManager {
   constructor(game) {
     this.game = game;
     this.items = new Map(); // id -> { mesh, x, y, z, requested }
-    this.geo = new THREE.BoxGeometry(18, 13, 14);
-    this.mat = new THREE.MeshStandardMaterial({ color: 0xffd24a, emissive: 0xffae20, emissiveIntensity: 0.65, roughness: 0.5, metalness: 0.3 });
+    this.crate = supplyCrate();
     this.t = 0;
   }
 
   add(d) {
     if (!d || this.items.has(d.id)) return;
-    const mesh = new THREE.Mesh(this.geo, this.mat);
-    mesh.position.set(d.x, d.y + 13, d.z);
+    let mesh;
+    if (d.kind in DROPS && d.kind !== 'ammo') {
+      mesh = powerToken(d.kind);
+    } else {
+      mesh = new THREE.Mesh(this.crate.body, gunMaterials().held);
+      mesh.castShadow = true;
+      mesh.add(new THREE.Mesh(this.crate.glow, this.crate.glowMaterial));
+    }
+    const lift = d.kind in DROPS && d.kind !== 'ammo' ? 26 : 13;
+    mesh.position.set(d.x, d.y + lift, d.z);
     this.game.scene.add(mesh);
-    this.items.set(d.id, { mesh, x: d.x, y: d.y, z: d.z, requested: false });
+    this.items.set(d.id, { mesh, lift, kind: d.kind, x: d.x, y: d.y, z: d.z, asked: 0 });
   }
 
   remove(id) {
@@ -44,10 +55,11 @@ export class LootManager {
     const canGrab = g.online && g.matchMode === 'zombies' && g.state === 'playing';
     for (const [id, it] of this.items) {
       it.mesh.rotation.y += dt * 2.2;
-      it.mesh.position.y = it.y + 13 + Math.sin(this.t * 3 + id) * 2.5;
-      if (canGrab && !it.requested &&
+      it.mesh.position.y = it.y + it.lift + Math.sin(this.t * 3 + id) * 2.5;
+      it.asked -= dt;
+      if (canGrab && it.asked <= 0 && !(it.kind === 'health' && g.hp >= 100) &&
           Math.hypot(p.x - it.x, p.z - it.z) < PICKUP_RADIUS && Math.abs(p.y - it.y) < 100) {
-        it.requested = true; // ask once; server removes it and broadcasts loot_taken
+        it.asked = 0.5; // the server removes it and broadcasts loot_taken
         g.net.send({ t: 'loot_get', id });
       }
     }

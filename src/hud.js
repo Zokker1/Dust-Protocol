@@ -1,7 +1,11 @@
-// In-game UI: crosshair, health/armor/ammo, radar (with CS-style spotting),
-// killfeed, buy menu, scoreboard, damage direction indicators, scope overlay.
-import { clamp, fmtTime } from './utils.js';
+// In-game UI: crosshair, health/armor/ammo, radar (with CS-style spotting), killfeed, buy menu,
+// scoreboard, damage direction, scope, and the feedback for hits, kills and power-ups.
+// Styles are in index.html.
+import { clamp, fmtTime, escapeHtml } from './utils.js';
+import * as THREE from 'three';
 import { WEAPONS } from './weapons.js';
+import { POWER_COLOR } from './pickups.js';
+import { DROPS, PICKUPS } from './powerups.js';
 
 const ICONS = {
   ak: '<rect x="2" y="9" width="8" height="5" transform="skewY(8)"/><rect x="8" y="9" width="32" height="5"/><rect x="40" y="10" width="17" height="2.6"/><rect x="44" y="6.5" width="1.6" height="4"/><polygon points="18,14 25,14 21,22 14,22"/><rect x="27" y="14" width="3.4" height="5"/>',
@@ -12,6 +16,8 @@ const ICONS = {
   knife: '<polygon points="8,14 30,6 34,9.4 12,17"/><polygon points="31,6.8 43,3.4 45.4,6.4 35.4,10.4"/>',
   nova: '<rect x="4" y="10" width="14" height="4.5" rx="0.5"/><rect x="16" y="9.5" width="28" height="5"/><rect x="18" y="14.5" width="4" height="5"/><rect x="44" y="10.5" width="16" height="3"/><rect x="6" y="7" width="8" height="2.5"/>',
   fall: '<polygon points="26,2 38,2 32,14 42,14 22,30 28,16 20,16"/>',
+  frag: '<rect x="27" y="3" width="10" height="4"/><rect x="36" y="4" width="3" height="9"/><ellipse cx="32" cy="14.5" rx="8" ry="8"/>',
+  molotov: '<rect x="29.5" y="7" width="5" height="5"/><rect x="26" y="11" width="12" height="12" rx="2"/><path d="M32 0c4 3 2 5 1 7h-3c-2-2-1-4 2-7z"/>',
   mp9: '<rect x="10" y="9" width="22" height="6"/><rect x="32" y="10.5" width="11" height="2.6"/><polygon points="16,15 22,15 20,22 14,22"/><rect x="24" y="15" width="3.4" height="6"/><rect x="5" y="9.5" width="6" height="2.4"/>',
   m249: '<rect x="4" y="8.5" width="40" height="6"/><rect x="44" y="10" width="16" height="2.6"/><rect x="18" y="14.5" width="13" height="8"/><polygon points="13,14.5 19,14.5 17,21 11,21"/><rect x="2" y="11" width="6" height="6"/>',
 };
@@ -30,59 +36,53 @@ const DEATH_TIPS = [
   'Hold SHIFT to walk silently. They hear your steps like you hear theirs.',
   'The AWP is a one-shot kill to the body. Hold angles, not corridors.',
   'Standing still = laser accuracy. Moving = praying.',
+  'Crouch while running to slide. You are lower, faster, and harder to hit.',
+  'Jump at a crate or a container and keep running at it: you pull yourself up on top.',
+  'Hold the right mouse button to aim down the sights: steadier shots, slower feet.',
+  'The orange star doubles your damage. It is worth a detour, and a trap.',
+  'Slide into a jump to keep the speed.',
 ];
+const MAX_NUMBERS = 14, NUMBER_LIFE = 0.8;
+const css = (hex) => '#' + hex.toString(16).padStart(6, '0');
 
 export class HUD {
   constructor(game) {
     this.game = game;
     this.el = (id) => document.getElementById(id);
     this.root = this.el('hud');
-    this.nadeEl = document.createElement('div');
-    this.nadeEl.id = 'nadeHud';
-    this.nadeEl.style.cssText = 'position:fixed;left:16px;bottom:66px;display:flex;gap:16px;font-weight:800;font-size:14px;letter-spacing:0.5px;text-shadow:0 1px 3px rgba(0,0,0,0.85);';
-    this.root.appendChild(this.nadeEl);
-    this.pointsEl = document.createElement('div');
-    this.pointsEl.id = 'pointsHud';
-    this.pointsEl.style.cssText = 'position:fixed;left:16px;bottom:92px;font-weight:800;font-size:16px;color:#ffd24a;letter-spacing:0.5px;text-shadow:0 1px 3px rgba(0,0,0,0.85);display:none;';
-    this.root.appendChild(this.pointsEl);
-    this.buyPromptEl = document.createElement('div');
-    this.buyPromptEl.id = 'buyPrompt';
-    this.buyPromptEl.style.cssText = 'position:fixed;left:50%;top:calc(50% + 66px);transform:translateX(-50%);font-weight:700;font-size:15px;padding:5px 12px;border-radius:5px;background:rgba(13,17,21,0.72);text-shadow:0 1px 3px rgba(0,0,0,0.85);display:none;white-space:nowrap;';
-    this.root.appendChild(this.buyPromptEl);
-    this.downEl = document.createElement('div');
-    this.downEl.id = 'downHud';
-    this.downEl.style.cssText = 'position:fixed;left:50%;top:36%;transform:translateX(-50%);text-align:center;display:none;width:340px;';
-    this.downEl.innerHTML =
-      '<div style="font-weight:900;font-size:27px;color:#ff5a5a;letter-spacing:2px;text-shadow:0 2px 6px #000;">DOWNED</div>' +
-      '<div id="downSub" style="font-size:13px;color:#e8edf2;margin:2px 0 8px;text-shadow:0 1px 3px #000;">Bleeding out — a teammate must revive you</div>' +
-      '<div style="height:7px;background:rgba(0,0,0,0.5);border-radius:4px;overflow:hidden;"><div id="downBleed" style="height:100%;width:100%;background:#d04030;"></div></div>' +
-      '<div id="downReviveWrap" style="height:7px;background:rgba(0,0,0,0.5);border-radius:4px;overflow:hidden;margin-top:5px;display:none;"><div id="downRevive" style="height:100%;width:0%;background:#5ad06a;"></div></div>';
-    this.root.appendChild(this.downEl);
+    this.nadeEl = this.el('nadeHud');
+    this.pointsEl = this.el('pointsHud');
+    this.buyPromptEl = this.el('buyPrompt');
+    this.lockHintEl = this.el('lockHint');
+    this.downEl = this.el('downHud');
     this.killfeedEl = this.el('killfeed');
     this.feed = [];
     this.hitDirs = [];
     this.dmgFlashV = 0;
     this.buyOpen = false;
+    this.gap = 0;         // how far the crosshair is spread, px
+    this.mark = { t: 9, kind: '' };
+    this.numbers = Array.from({ length: MAX_NUMBERS }, () => {
+      const div = document.createElement('div');
+      this.el('dmgNums').appendChild(div);
+      return { div, t: NUMBER_LIFE, foe: null, sum: 0, pos: new THREE.Vector3(), shift: 0 };
+    });
+    this.powers = new Map(); // power-up -> its chip
     this.buildCrosshair();
     this.buildBuyMenu();
     this.buildRadarBase();
+    game.world.onLayoutChange = () => this.buildRadarBase();
     this.lastTipIdx = -1;
     this.onlineMode = false;
   }
 
   setOnlineMode(on, mode = 'deathmatch') {
     this.onlineMode = on;
-    this.pointsEl.style.display = (on && mode === 'zombies') ? 'block' : 'none';
-    const youAfter = mode === 'zombies' ? 'KILLS' : 'YOU';
-    const topAfter = mode === 'zombies' ? 'ZEDS' : on ? 'TOP' : 'TOP BOT';
-    const style = document.getElementById('scoreTopStyle');
-    if (!style) {
-      const s = document.createElement('style');
-      s.id = 'scoreTopStyle';
-      document.head.appendChild(s);
-    }
-    document.getElementById('scoreTopStyle').textContent =
-      `#scoreYou::after { content: "${youAfter}"; } #scoreTop::after { content: "${topAfter}"; }`;
+    this.pointsEl.classList.toggle('hidden', !(on && mode === 'zombies'));
+    const [you, top] = mode === 'zombies' ? ['SCORE', 'ZEDS'] : mode === 'team' ? ['BLUE', 'RED'] : ['YOU', on ? 'TOP' : 'TOP BOT'];
+    this.el('scoreYou').dataset.label = you;
+    this.el('scoreTop').dataset.label = top;
+    this.el('sbTitle').textContent = mode === 'zombies' ? 'ZOMBIE CO-OP' : mode === 'team' ? 'TEAM BATTLE' : on ? 'ONLINE DEATHMATCH' : 'SOLO VS BOTS';
   }
 
   // ---------- crosshair ----------
@@ -98,15 +98,113 @@ export class HUD {
     r.setProperty('--xh-th', s.xhThick + 'px');
     this.el('xhair').classList.toggle('show-dot', !!s.xhDot);
   }
+  // Opens up as shots get less accurate, and gives way to the gun's own sights.
+  updateCrosshair(dt) {
+    const g = this.game, ars = g.arsenal;
+    const px = innerHeight / 2 / Math.tan(g.camera.fov * Math.PI / 360);
+    const want = Math.min(42, Math.tan(ars.inaccuracy(g.player)) * px);
+    this.gap += (want - this.gap) * Math.min(1, dt * 18);
+    const x = this.el('xhair').style;
+    x.setProperty('--spread', this.gap.toFixed(1) + 'px');
+    x.opacity = ars.zoom > 0 ? 0 : Math.max(0, 1 - ars.aim * 1.6);
+  }
+
+  // ---------- hits and kills ----------
+  hitMark(kind) { // '', 'head' or 'kill'
+    if (this.mark.t < 0.05 && this.mark.kind === 'kill') return;
+    this.mark = { t: 0, kind };
+    this.el('hitMark').className = kind;
+  }
+
+  // Damage floats up from where it was done. Hits on the same foe in a row add up to one number.
+  damageNumber(foe, pos, amount, hs = false) {
+    let n = this.numbers.find(n => n.foe === foe && n.t < 0.3);
+    if (!n) {
+      n = this.numbers.reduce((a, b) => (b.t > a.t ? b : a));
+      n.foe = foe; n.sum = 0; n.hs = false; n.shift = (Math.random() - 0.5) * 34;
+    }
+    n.pos.copy(pos);
+    n.sum += amount; n.hs ||= hs; n.t = 0;
+    n.div.textContent = Math.max(1, Math.round(n.sum));
+    n.div.className = n.hs ? 'hs' : '';
+  }
+
+  updateHits(dt) {
+    const m = this.mark, el = this.el('hitMark').style, last = m.kind === 'kill' ? 0.4 : 0.2;
+    m.t += dt;
+    el.opacity = clamp((last - m.t) / 0.1, 0, 1);
+    el.transform = `scale(${(m.kind === 'kill' ? 1.35 : 1) + 0.5 * Math.max(0, 1 - m.t / 0.07)})`;
+    const v = this._v ??= new THREE.Vector3();
+    for (const n of this.numbers) {
+      if (n.t >= NUMBER_LIFE) continue;
+      n.t += dt;
+      v.copy(n.pos).project(this.game.camera);
+      const gone = n.t >= NUMBER_LIFE || v.z > 1;
+      n.div.style.opacity = gone ? 0 : clamp((NUMBER_LIFE - n.t) / 0.25, 0, 1);
+      if (gone) { if (n.t >= NUMBER_LIFE) n.foe = null; continue; }
+      const x = (v.x + 1) / 2 * innerWidth + 26 + n.shift, y = (1 - v.y) / 2 * innerHeight - 22 - n.t * 46;
+      n.div.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%) rotate(-6deg) scale(${(1 + 0.55 * Math.max(0, 1 - n.t / 0.1)).toFixed(2)})`;
+    }
+  }
+
+  // Restart a CSS animation on an element that shows for a moment.
+  _pop(el) { el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); }
+
+  banner(text) {
+    const el = this.el('banner');
+    el.textContent = text + (text.endsWith('!') ? '' : '!');
+    this._pop(el);
+  }
+  killNote(name, hs) {
+    const el = this.el('killNote');
+    el.innerHTML = `${hs ? '<b>HEADSHOT</b> ' : ''}KO ${escapeHtml(name)}`;
+    this._pop(el);
+  }
+  powerNote(text, color) {
+    const el = this.el('powerNote');
+    el.textContent = text;
+    el.style.setProperty('--c', css(color));
+    this._pop(el);
+  }
+
+  // Power-ups that are on, with the time they have left.
+  updatePowers() {
+    const on = this.game.boosts;
+    for (const kind in on) {
+      if (!this.powers.has(kind)) {
+        const chip = document.createElement('div');
+        chip.className = 'power';
+        chip.style.setProperty('--c', css(POWER_COLOR[kind]));
+        chip.innerHTML = `<span>${(PICKUPS[kind] ?? DROPS[kind]).label}</span><i></i>`;
+        this.el('powers').appendChild(chip);
+        this.powers.set(kind, { chip, bar: chip.lastChild, full: on[kind] });
+      }
+      const p = this.powers.get(kind);
+      p.full = Math.max(p.full, on[kind]);
+      p.bar.style.transform = `scaleX(${(on[kind] / p.full).toFixed(3)})`;
+      p.chip.classList.toggle('ending', on[kind] < 3);
+    }
+    for (const [kind, p] of this.powers) if (!(kind in on)) { p.chip.remove(); this.powers.delete(kind); }
+  }
+
+  clearFight() {
+    for (const n of this.numbers) { n.t = NUMBER_LIFE; n.foe = null; n.div.style.opacity = 0; }
+    for (const id of ['banner', 'killNote', 'powerNote']) this.el(id).classList.remove('pop');
+    this.updatePowers();
+  }
 
   // ---------- vitals ----------
   setHealth(hp) {
     const n = this.el('hpNum');
     n.textContent = Math.max(0, Math.ceil(hp));
-    n.parentElement.classList.toggle('low', hp <= 30);
+    n.closest('.vital').classList.toggle('low', hp <= 30);
+    this.el('hpBar').style.transform = `scaleX(${clamp(hp / 100, 0, 1)})`;
     this.el('vignette').style.opacity = clamp((45 - hp) / 45, 0, 0.8);
   }
-  setArmor(a) { this.el('armNum').textContent = Math.max(0, Math.ceil(a)); }
+  setArmor(a) {
+    this.el('armNum').textContent = Math.max(0, Math.ceil(a));
+    this.el('armBar').style.transform = `scaleX(${clamp(a / 100, 0, 1)})`;
+  }
 
   refreshAmmo() {
     const ars = this.game.arsenal;
@@ -129,29 +227,24 @@ export class HUD {
   refreshNades() {
     const n = this.game.nades || { frag: 0, molotov: 0 };
     this.nadeEl.innerHTML =
-      `<span style="color:${n.frag > 0 ? '#9fe080' : '#566b4d'}">FRAG ${n.frag}</span>` +
-      `<span style="color:${n.molotov > 0 ? '#ff9d4a' : '#6b5240'}">MOLO ${n.molotov}</span>`;
+      [['frag', 'G'], ['molotov', 'H']].map(([kind, key]) => `<span class="${n[kind] > 0 ? kind : 'none'}">${weaponIcon(kind)}${n[kind]}<kbd>${key}</kbd></span>`).join('');
   }
-  setPoints(n) { this.pointsEl.textContent = `$ ${n}`; }
+  setPoints(n) { this.pointsEl.textContent = `$${n}`; }
   setBuyPrompt(text, afford = true) {
-    if (!text) { this.buyPromptEl.style.display = 'none'; return; }
-    this.buyPromptEl.style.display = 'block';
-    this.buyPromptEl.textContent = text;
-    this.buyPromptEl.style.color = afford ? '#cfe9b0' : '#ff8a8a';
+    this.buyPromptEl.classList.toggle('hidden', !text);
+    this.buyPromptEl.classList.toggle('poor', !afford);
+    if (text) this.buyPromptEl.textContent = text;
   }
-  showDowned() { this.downEl.style.display = 'block'; }
+  setLockHint(show) { this.lockHintEl.classList.toggle('hidden', !show); }
+  showDowned() { this.downEl.classList.remove('hidden'); }
   hideDowned() {
-    this.downEl.style.display = 'none';
-    const rw = this.el('downReviveWrap'); if (rw) rw.style.display = 'none';
+    this.downEl.classList.add('hidden');
+    this.el('downReviveWrap').classList.add('hidden');
   }
-  setDownedBleed(t, max) {
-    const b = this.el('downBleed'); if (b) b.style.width = `${Math.max(0, Math.min(1, t / max)) * 100}%`;
-  }
+  setDownedBleed(t, max) { this.el('downBleed').style.width = `${clamp(t / max, 0, 1) * 100}%`; }
   setReviveSelf(prog) {
-    const rw = this.el('downReviveWrap'), r = this.el('downRevive');
-    if (!rw || !r) return;
-    if (prog > 0.01) { rw.style.display = 'block'; r.style.width = `${Math.round(prog * 100)}%`; }
-    else rw.style.display = 'none';
+    this.el('downReviveWrap').classList.toggle('hidden', prog <= 0.01);
+    this.el('downRevive').style.width = `${Math.round(prog * 100)}%`;
   }
   setScores(you, top) {
     this.el('scoreYou').textContent = you;
@@ -159,10 +252,11 @@ export class HUD {
   }
 
   // ---------- killfeed ----------
-  addKill(killer, weaponId, victim, hs, involved) {
+  // side: whose kill it was, the player's ('ct') or the other one's ('t')
+  addKill(killer, weaponId, victim, hs, involved, side = victim === 'YOU' ? 't' : 'ct') {
     const div = document.createElement('div');
-    div.className = 'kf' + (involved ? ' me' : '');
-    div.innerHTML = `<span class="k">${killer}</span>${weaponIcon(weaponId)}${hs ? HS_ICON : ''}<span class="v">${victim}</span>`;
+    div.className = `kf ${side}${involved ? ' me' : ''}`;
+    div.innerHTML = `<span class="k">${escapeHtml(killer)}</span>${weaponIcon(weaponId)}${hs ? HS_ICON : ''}<span class="v">${escapeHtml(victim)}</span>`;
     this.killfeedEl.appendChild(div);
     this.feed.push({ div, t: 0 });
     if (this.feed.length > 6) {
@@ -180,10 +274,13 @@ export class HUD {
     const k = 1024 / 3400;
     g.translate(512, 512);
     g.scale(k, k);
-    g.fillStyle = 'rgba(170,185,195,0.16)';
+    g.fillStyle = '#f2d7a0';
     g.fillRect(-1600, -1200, 3200, 2400);
-    g.fillStyle = 'rgba(205,218,228,0.6)';
-    for (const r of w.radarRects) g.fillRect(r.x1, r.z1, r.x2 - r.x1, r.z2 - r.z1);
+    // every wall first as an ink outline, then filled in
+    for (const [color, pad] of [['#2a1838', 9], ['#c98f5c', 0]]) {
+      g.fillStyle = color;
+      for (const r of w.radarRects) g.fillRect(r.x1 - pad, r.z1 - pad, r.x2 - r.x1 + pad * 2, r.z2 - r.z1 + pad * 2);
+    }
     this.radarBase = c;
     this.radarK = k;
   }
@@ -200,8 +297,8 @@ export class HUD {
     ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(0, 0, cv.width, cv.height, 6);
-    ctx.fillStyle = 'rgba(8,12,15,0.72)';
+    ctx.roundRect(0, 0, cv.width, cv.height, 14);
+    ctx.fillStyle = '#8a6a78';
     ctx.fill();
     ctx.clip();
 
@@ -221,12 +318,12 @@ export class HUD {
     };
 
     // site letters (kept upright)
-    ctx.font = 'bold 15px Segoe UI, Arial';
+    ctx.font = '900 19px "Segoe UI Black", "Arial Black", Impact, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(220,185,90,0.95)';
+    ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = '#2a1838'; ctx.fillStyle = '#ffd02e';
     for (const [letter, wx, wz] of [['A', 925, -200], ['B', -925, -300]]) {
       const [x, y] = proj(wx, wz);
-      if (x > 8 && x < cv.width - 8 && y > 8 && y < cv.height - 8) ctx.fillText(letter, x, y);
+      if (x > 8 && x < cv.width - 8 && y > 8 && y < cv.height - 8) { ctx.strokeText(letter, x, y); ctx.fillText(letter, x, y); }
     }
 
     const drawBlip = (wx, wz, since, color) => {
@@ -236,21 +333,31 @@ export class HUD {
       ctx.globalAlpha = clamp(1.3 - since / 2, 0, 1);
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.arc(x, y, 4, 0, 7);
+      ctx.arc(x, y, 4.6, 0, 7);
       ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
       ctx.globalAlpha = 1;
     };
 
-    // spotted enemies (bots)
+    // power-ups that are there to be taken
+    if (game.pickups.on) for (const it of game.pickups.items) if (it.ready) {
+      const [x, y] = proj(it.spot.x, it.spot.z);
+      if (x < 5 || x > cv.width - 5 || y < 5 || y > cv.height - 5) continue;
+      ctx.fillStyle = css(POWER_COLOR[it.spot.kind]); ctx.lineWidth = 1.5;
+      ctx.fillRect(x - 3, y - 3, 6, 6); ctx.strokeRect(x - 3, y - 3, 6, 6);
+    }
+    // teammates, and spotted enemies
     for (const b of game.bots.bots) {
       if (!b.alive) continue;
-      drawBlip(b.pos.x, b.pos.z, game.time - Math.max(b.spottedT, b.pingT), '#e03c3c');
+      if (b.team === 'ct') drawBlip(b.pos.x, b.pos.z, 0, '#3aa4ff');
+      else drawBlip(b.pos.x, b.pos.z, game.time - Math.max(b.spottedT, b.pingT), '#f2453a');
     }
     // remote players
     if (game.online) {
       for (const r of game.remotes.remotes.values()) {
         if (!r.alive) continue;
-        drawBlip(r.pos.x, r.pos.z, game.time - r.spottedT, '#5ca8ff');
+        drawBlip(r.pos.x, r.pos.z, game.matchMode === 'zombies' ? 0 : game.time - r.spottedT, game.matchMode === 'zombies' ? '#3aa4ff' : '#f2453a');
       }
     }
     // zombies — shown so the squad can read the horde closing from every side
@@ -267,7 +374,7 @@ export class HUD {
     ctx.save();
     ctx.translate(C, C);
     const cone = ctx.createRadialGradient(0, 0, 2, 0, 0, 46);
-    cone.addColorStop(0, 'rgba(255,255,255,0.22)');
+    cone.addColorStop(0, 'rgba(255,255,255,0.6)');
     cone.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = cone;
     ctx.beginPath();
@@ -276,7 +383,9 @@ export class HUD {
     ctx.fill();
     ctx.fillStyle = '#fff';
     ctx.beginPath();
-    ctx.moveTo(0, -6); ctx.lineTo(4.4, 5); ctx.lineTo(0, 2.4); ctx.lineTo(-4.4, 5);
+    ctx.moveTo(0, -8); ctx.lineTo(6, 6); ctx.lineTo(0, 2.8); ctx.lineTo(-6, 6);
+    ctx.closePath();
+    ctx.lineWidth = 4; ctx.stroke();
     ctx.fill();
     ctx.restore();
   }
@@ -300,9 +409,10 @@ export class HUD {
     this._cmT = setTimeout(() => { el.style.opacity = 0; }, dur * 1000);
   }
 
-  setTarget(name) {
+  setTarget(name, ally = false) {
     const el = this.el('targetName');
     el.textContent = name || '';
+    el.classList.toggle('ally', ally);
   }
 
   // ---------- buy menu ----------
@@ -320,14 +430,12 @@ export class HUD {
       const cards = items.map(id => {
         const isArmor = id === 'armor';
         const name = isArmor ? 'Kevlar + Helmet' : WEAPONS[id].name;
-        const price = isArmor ? 1000 : WEAPONS[id].price;
         const icon = isArmor
           ? '<svg viewBox="0 0 64 24" class="wicon"><path d="M32 2l12 4v7c0 6-5 9-12 11-7-2-12-5-12-11V6z"/></svg>'
           : weaponIcon(id);
         return `<button class="buy-item" data-id="${id}" data-key="${key}">
           <span class="bkey">${key++}</span>${icon}
           <span class="bname">${name}</span>
-          <span class="bprice">$${price}</span>
         </button>`;
       }).join('');
       return `<div class="buy-col"><h3>${cat}</h3>${cards}</div>`;
@@ -354,22 +462,33 @@ export class HUD {
     const sb = this.el('scoreboard');
     sb.classList.toggle('hidden', !show);
     if (!show) return;
+    this.el('sbRows').innerHTML = this.boardRows();
+  }
+
+  boardRows() {
     const game = this.game;
-    const rows = [
-      { name: 'YOU', k: game.score, d: game.deaths, ping: game.online ? game.net.ping : 7, you: true },
+    return this.rowsHtml([
+      { name: 'YOU', k: game.score, d: game.deaths, ping: game.online ? game.net.ping : null, you: true, team: 'ct' },
       ...(game.online
         ? [...game.remotes.remotes.values()].map(r => ({ name: r.name, k: r.kills, d: r.deaths, ping: r.ping }))
         : []),
-      ...game.bots.bots.map(b => ({ name: b.name, k: b.kills, d: b.deaths, ping: b.ping })),
-    ].sort((a, b) => b.k - a.k);
-    this.el('sbRows').innerHTML = rows.map(r =>
-      `<div class="sb-row${r.you ? ' you' : ''}"><span class="n">${r.name}</span><span>${r.k}</span><span>${r.d}</span><span>${r.ping}</span></div>`
-    ).join('');
+      ...game.bots.bots.map(b => ({ name: b.name, k: b.kills, d: b.deaths, team: b.team })),
+    ]);
+  }
+
+  // rows: { name, k, d, ping, you, team }. In a team battle each side gets a block of its own.
+  rowsHtml(rows) {
+    const line = (r) => `<div class="sb-row${r.you ? ' you' : ''}"><span class="n">${escapeHtml(r.name)}</span><span>${r.k}</span><span>${r.d}</span><span>${r.ping ?? '\u2013'}</span></div>`;
+    const block = (list) => list.sort((a, b) => b.k - a.k).map(line).join('');
+    const teams = this.game.teams;
+    if (!teams) return block(rows);
+    return [['ct', 'BLUE'], ['t', 'RED']].map(([id, label]) =>
+      `<div class="sb-team ${id}"><span>${label}</span><span>${teams[id]}</span></div>${block(rows.filter(r => r.team === id))}`).join('');
   }
 
   // ---------- death / end ----------
   showDeath(killerName, weaponId) {
-    this.el('deathBy').innerHTML = `You were killed by <b>${killerName}</b> ${weaponId ? weaponIcon(weaponId) : ''}`;
+    this.el('deathBy').innerHTML = `KNOCKED OUT BY <b>${escapeHtml(killerName)}</b> ${weaponId ? weaponIcon(weaponId) : ''}`;
     let idx;
     do { idx = Math.floor(Math.random() * DEATH_TIPS.length); } while (idx === this.lastTipIdx);
     this.lastTipIdx = idx;
@@ -377,7 +496,7 @@ export class HUD {
     this.el('death').classList.remove('hidden');
   }
   setDeathTimer(t) {
-    this.el('deathTimer').textContent = typeof t === 'string' ? t : `Respawning in ${Math.ceil(t)}…`;
+    this.el('deathTimer').textContent = typeof t === 'string' ? t : `Back in ${Math.max(1, Math.ceil(t))}…`;
   }
   hideDeath() { this.el('death').classList.add('hidden'); }
 
@@ -403,6 +522,9 @@ export class HUD {
       this.dmgFlashV = Math.max(0, this.dmgFlashV - dt * 2.4);
       this.el('dmgFlash').style.opacity = this.dmgFlashV * 0.45;
     }
+    this.updateCrosshair(dt);
+    this.updateHits(dt);
+    this.updatePowers();
     if (this.game.state === 'playing' || this.game.state === 'dead') this.drawRadar();
   }
 }

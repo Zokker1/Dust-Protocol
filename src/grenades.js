@@ -2,19 +2,18 @@
 // The client simulates the projectile arc/bounce against world geometry and renders it;
 // damage is server-authoritative online (sent on detonation) and client-side offline.
 import * as THREE from 'three';
+import { gunMaterials } from './gunModels.js';
+import { grenadeGeometries } from './props.js';
 
 export const FRAG = { radius: 270, dmg: 160, fuse: 1.45 };
 export const MOLOTOV = { radius: 190, dur: 5, dps: 32, fuse: 4 };
-const FRAG_LIMIT = 30;
 
 export class GrenadeManager {
   constructor(game) {
     this.game = game;
     this.projectiles = [];
     this.fires = [];
-    this.fragGeo = new THREE.SphereGeometry(3.4, 10, 8);
-    this.fragMat = new THREE.MeshStandardMaterial({ color: 0x2f4a2c, roughness: 0.6, metalness: 0.3, emissive: 0x123012, emissiveIntensity: 0.25 });
-    this.mollyMat = new THREE.MeshStandardMaterial({ color: 0x6b4a22, roughness: 0.5, metalness: 0.2, emissive: 0xaa4400, emissiveIntensity: 0.35 });
+    this.geos = grenadeGeometries();
   }
 
   clear() {
@@ -34,7 +33,9 @@ export class GrenadeManager {
     const origin = p.eyePos().addScaledVector(dir, 18);
     const vel = dir.clone().multiplyScalar(1180).add(new THREE.Vector3(0, 175, 0));
     vel.x += p.vel.x * 0.4; vel.z += p.vel.z * 0.4;
-    const mesh = new THREE.Mesh(this.fragGeo, kind === 'molotov' ? this.mollyMat : this.fragMat);
+    const mesh = new THREE.Mesh(this.geos[kind], gunMaterials().held);
+    mesh.castShadow = true;
+    if (kind === 'molotov') mesh.add(new THREE.Mesh(this.geos.flame, gunMaterials().glow));
     mesh.position.copy(origin);
     g.scene.add(mesh);
     this.projectiles.push({
@@ -49,6 +50,7 @@ export class GrenadeManager {
     const g = this.game;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
+      if (!pr) break; // the last blast ended the match and cleared the list
       pr.t += dt;
       pr.vel.y -= 800 * dt;
       const step = pr.vel.clone().multiplyScalar(dt);
@@ -78,6 +80,7 @@ export class GrenadeManager {
 
     for (let i = this.fires.length - 1; i >= 0; i--) {
       const f = this.fires[i];
+      if (!f) break;
       f.t += dt;
       if (f.t >= f.dur) { this.fires.splice(i, 1); continue; }
       const flames = 1 + Math.floor(Math.random() * 2);
@@ -115,18 +118,13 @@ export class GrenadeManager {
 
   _fragOffline(pos) {
     const g = this.game;
-    for (const bot of g.bots.bots) {
+    for (const bot of g.foesOf('ct')) {
       if (!bot.alive) continue;
       const d = bot.pos.distanceTo(pos);
       if (d >= FRAG.radius) continue;
       const dmg = FRAG.dmg * (1 - d / FRAG.radius);
-      g.effects.blood(bot.pos.clone().add(new THREE.Vector3(0, 40, 0)), null);
-      if (g.bots.applyDamage(bot, dmg, 'body', 'frag')) {
-        g.score++; g.audio.play('kill');
-        g.hud.addKill('YOU', 'frag', bot.name, false, true);
-        g.hud.setScores(g.score, g.topOpponentScore());
-        if (g.score >= FRAG_LIMIT) { g.endMatch(); return; }
-      }
+      g.showHit(bot, bot.pos.clone().add(new THREE.Vector3(0, 50, 0)), null, dmg, false);
+      if (g.bots.applyDamage(bot, dmg) && g.creditKill(bot, 'frag')) return;
     }
     const ds = g.player.pos.distanceTo(pos);
     if (ds < FRAG.radius && g.playerAlive) g.damagePlayer(FRAG.dmg * (1 - ds / FRAG.radius) * 0.8, pos, null, 'fall');
@@ -134,9 +132,11 @@ export class GrenadeManager {
 
   _fireTickOffline(f) {
     const g = this.game;
-    for (const bot of g.bots.bots) {
+    for (const bot of g.foesOf('ct')) {
       if (!bot.alive) continue;
-      if (bot.pos.distanceTo(f.pos) < f.radius) g.bots.applyDamage(bot, MOLOTOV.dps * 0.4, 'body', 'frag');
+      if (bot.pos.distanceTo(f.pos) >= f.radius) continue;
+      g.hud.damageNumber(bot, bot.pos.clone().add(new THREE.Vector3(0, 50, 0)), MOLOTOV.dps * 0.4);
+      if (g.bots.applyDamage(bot, MOLOTOV.dps * 0.4) && g.creditKill(bot, 'molotov')) return;
     }
     if (g.playerAlive && g.player.pos.distanceTo(f.pos) < f.radius) g.damagePlayer(MOLOTOV.dps * 0.4, f.pos, null, 'fall');
   }
