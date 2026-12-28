@@ -49,10 +49,10 @@ See How to Play in the main menu for all controls. The ones worth knowing:
 - `assets/audio/`: menu music, and in `sfx/` the sound effects (made with ElevenLabs; `audio.js` sets their balance and
   falls back to synthesized sounds when a file is missing)
 
-<img width="1915" height="952" alt="image" src="https://github.com/user-attachments/assets/23e8fa98-385a-497a-a6e7-397760a973fc" />
-<img width="1915" height="952" alt="image" src="https://github.com/user-attachments/assets/69c64292-7fa7-43da-823c-10919c80d24d" />
-<img width="1917" height="956" alt="image" src="https://github.com/user-attachments/assets/7f90290b-d727-4f73-9a1f-de78fd35b420" />
+## Screenshots
 
-<img width="1919" height="953" alt="image" src="https://github.com/user-attachments/assets/1c0d299f-f2ad-4ab4-aa74-3bfb7b2fb6a8" />
-<img width="1918" height="954" alt="image" src="https://github.com/user-attachments/assets/d5978f8f-912a-41a5-9b52-b93343f5c2bb" />
-
+![Main menu: a drawn desert town behind the mode buttons](docs/screenshots/menu.jpg)
+![Team Battle: two blue teammates and the player fighting the red team](docs/screenshots/team-battle.jpg)
+![A grenade goes off with a BOOM! between two opponents](docs/screenshots/grenade.jpg)
+![Aiming down the sights of the AK-47 at three opponents](docs/screenshots/aiming.jpg)
+![Zombie Co-op at dusk: different kinds of zombies closing in](docs/screenshots/zombie-co-op.jpg)
